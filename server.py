@@ -149,13 +149,16 @@ async def get_info():
 async def websocket_endpoint(websocket: WebSocket):
     """
     WebSocket endpoint receiving lightweight input frames:
-      - Scroll:     {"t": "s", "dy": -18, "dx": 0}
-      - Move:       {"t": "m", "dx": 4, "dy": -2}
-      - Click:      {"t": "c", "b": "left", "d": false}
-      - Mouse Down: {"t": "md", "b": "left"}
-      - Mouse Up:   {"t": "mu", "b": "left"}
-      - Key:        {"t": "k", "k": "left"}
-      - Ping:       {"t": "p"}
+      - Scroll:       {"t": "s", "dy": -18, "dx": 0}
+      - Move:         {"t": "m", "dx": 4, "dy": -2}
+      - Click:        {"t": "c", "b": "left", "d": false}
+      - Mouse Down:   {"t": "md", "b": "left"}
+      - Mouse Up:     {"t": "mu", "b": "left"}
+      - Key:          {"t": "k", "k": "left"}
+      - Pinch Start:  {"t": "ps"}
+      - Pinch Update: {"t": "pu", "s": 1.25}
+      - Pinch End:    {"t": "pe"}
+      - Ping:         {"t": "p"}
     """
     await websocket.accept()
     client_host = websocket.client.host if websocket.client else "unknown"
@@ -218,7 +221,18 @@ async def websocket_endpoint(websocket: WebSocket):
                     await asyncio.sleep(0.035)
                     input_controller.key_up(key_name)
 
-            # 7. Heartbeat ping
+            # 7. Pinch-to-zoom lifecycle
+            elif msg_type == "ps":
+                input_controller.pinch_start()
+
+            elif msg_type == "pu":
+                scale = float(data.get("s", 1.0))
+                input_controller.pinch_update(scale)
+
+            elif msg_type == "pe":
+                input_controller.pinch_end()
+
+            # 8. Heartbeat ping
             elif msg_type == "p":
                 await websocket.send_text('{"t":"pong"}')
 
@@ -230,6 +244,7 @@ async def websocket_endpoint(websocket: WebSocket):
         if mouse_button_held:
             input_controller.mouse_up("left")
             mouse_button_held = False
+        input_controller.pinch_end()
 
 
 def main():

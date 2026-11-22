@@ -712,6 +712,17 @@
       let holdToExitTriggered = false;
       let hasMovedPastThreshold = false;
 
+      // 2-Finger & Pinch-to-Zoom State Machine ('none', 'pending', 'scroll', 'pinch')
+      let twoFingerLock = 'none';
+      let twoFingerActive = false;
+      let d0 = 0;
+      let midX0 = 0, midY0 = 0;
+      let t0 = 0;
+      let pinchBaseDist = 0;
+      let lastSentScale = 1.0;
+      let pinchRafPending = false;
+      let pendingScale = 1.0;
+
       // WebSocket Connection
       let ws = null;
       let reconnectAttempts = 0;
@@ -779,13 +790,13 @@
           btnMode.textContent = 'Trackpad';
           btnMode.classList.add('trackpad');
           modeIndicator.textContent = 'TRACKPAD';
-          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">2-finger tap right-click • Hold 750ms exit</span>';
+          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • 2-finger scroll & right-click • Hold 750ms exit</span>';
           padHint.classList.remove('hidden');
         } else {
           btnMode.textContent = 'Scroll';
           btnMode.classList.remove('trackpad');
           modeIndicator.textContent = 'SCROLL';
-          padHint.innerHTML = 'Swipe vertically to scroll • Double-tap for trackpad<br><span style="font-size:11px; color:#3a3a40;">Swipe horizontally for chapters • Zero latency</span>';
+          padHint.innerHTML = 'Swipe vertically to scroll • Double-tap for trackpad<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • Horizontal swipe chapters</span>';
           padHint.classList.remove('hidden');
         }
       }
@@ -1032,8 +1043,47 @@
         touchCountAtStart = touches.length;
         const now = performance.now();
 
-        if (mode === 'scroll') {
-          if (touches.length === 1) {
+        if (touches.length === 2) {
+          // Cancel active 1-finger scroll inertia, chapter swipe, click-drag, or 750ms mode-exit timer immediately
+          stopInertia();
+          isHorizontalCandidate = false;
+          axisLock = 'none';
+          if (isDragging) {
+            sendFrame({ t: 'mu', b: 'left' });
+            isDragging = false;
+          }
+          if (pendingTapTimer) {
+            clearTimeout(pendingTapTimer);
+            pendingTapTimer = null;
+          }
+          if (holdToExitTimer) {
+            clearTimeout(holdToExitTimer);
+            holdToExitTimer = null;
+          }
+          holdToExitTriggered = false;
+
+          const t0_touch = touches[0];
+          const t1_touch = touches[1];
+          d0 = Math.hypot(t1_touch.clientX - t0_touch.clientX, t1_touch.clientY - t0_touch.clientY);
+          midX0 = (t0_touch.clientX + t1_touch.clientX) / 2;
+          midY0 = (t0_touch.clientY + t1_touch.clientY) / 2;
+          t0 = now;
+          twoFingerLock = 'pending';
+          twoFingerActive = true;
+          hasMovedPastThreshold = false;
+          pinchBaseDist = 0;
+          lastSentScale = 1.0;
+
+          activeTouches = {};
+          activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
+          activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
+        } else if (touches.length === 1) {
+          if (twoFingerActive) {
+            // Ignore stray 1-finger touch until both fingers have lifted
+            return;
+          }
+
+          if (mode === 'scroll') {
             const t = touches[0];
             activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             touchStartTime = now;
@@ -1058,10 +1108,8 @@
               axisLock = 'locked_double_tap';
               return;
             }
-          }
-        } else {
-          // --- TRACKPAD MODE ---
-          if (touches.length === 1) {
+          } else {
+            // --- TRACKPAD MODE ---
             const t = touches[0];
             activeTouches = {};
             activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
@@ -1096,27 +1144,6 @@
                 safeVibrate([40]);
               }, 750);
             }
-          } else if (touches.length === 2) {
-            if (holdToExitTimer) {
-              clearTimeout(holdToExitTimer);
-              holdToExitTimer = null;
-            }
-            if (pendingTapTimer) {
-              clearTimeout(pendingTapTimer);
-              pendingTapTimer = null;
-            }
-            if (isDragging) {
-              sendFrame({ t: 'mu', b: 'left' });
-              isDragging = false;
-            }
-
-            activeTouches = {};
-            for (let i = 0; i < touches.length; i++) {
-              const t = touches[i];
-              activeTouches[t.identifier] = { x: t.clientX, y: t.clientY };
-            }
-            touchStartTime = now;
-            hasMovedPastThreshold = false;
           }
         }
 
@@ -1132,11 +1159,13 @@
         const now = performance.now();
         const touches = e.touches;
 
-        if (mode === 'scroll') {
-          // --- SCROLL MODE (Single finger vertical scroll or blind chapter swipe candidate) ---
-          if (axisLock === 'locked_double_tap') return;
+        if (touches.length === 1) {
+          if (twoFingerActive) return; // Suppress stray 1-finger move until all fingers lift
 
-          if (touches.length >= 1) {
+          if (mode === 'scroll') {
+            // --- SCROLL MODE (Single finger vertical scroll or blind chapter swipe candidate) ---
+            if (axisLock === 'locked_double_tap') return;
+
             const t = touches[0];
             const prev = activeTouches[t.identifier];
             if (prev) {
@@ -1183,10 +1212,8 @@
 
               activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             }
-          }
-        } else {
-          // --- TRACKPAD MODE ---
-          if (touches.length === 1) {
+          } else {
+            // --- TRACKPAD MODE (Single finger cursor movement) ---
             const t = touches[0];
             const prev = activeTouches[t.identifier];
             if (prev) {
@@ -1226,21 +1253,59 @@
 
               activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             }
-          } else if (touches.length === 2) {
-            if (holdToExitTimer) {
-              clearTimeout(holdToExitTimer);
-              holdToExitTimer = null;
-            }
+          }
+        } else if (touches.length === 2) {
+          if (holdToExitTimer) {
+            clearTimeout(holdToExitTimer);
+            holdToExitTimer = null;
+          }
 
-            // 2-finger scroll
-            const t0 = touches[0];
-            const t1 = touches[1];
-            const prev0 = activeTouches[t0.identifier];
-            const prev1 = activeTouches[t1.identifier];
+          const t0_touch = touches[0];
+          const t1_touch = touches[1];
+          const currentDist = Math.hypot(t1_touch.clientX - t0_touch.clientX, t1_touch.clientY - t0_touch.clientY);
+          const midX = (t0_touch.clientX + t1_touch.clientX) / 2;
+          const midY = (t0_touch.clientY + t1_touch.clientY) / 2;
+
+          // Arbitration while twoFingerLock is pending
+          if (twoFingerLock === 'pending') {
+            const midTravel = Math.hypot(midX - midX0, midY - midY0);
+            const distChange = Math.abs(currentDist - d0);
+
+            if (mode === 'trackpad') {
+              // Lock to 'scroll' (2-finger vertical scroll) if midTravel >= 12 AND midTravel >= distChange * 1.1
+              if (midTravel >= 12 && midTravel >= distChange * 1.1) {
+                twoFingerLock = 'scroll';
+                hasMovedPastThreshold = true;
+              }
+              // Lock to 'pinch' if distChange >= 24 AND distChange > midTravel * 1.4
+              else if (distChange >= 24 && distChange > midTravel * 1.4) {
+                twoFingerLock = 'pinch';
+                pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
+                sendFrame({ t: 'ps' });
+                lastSentScale = 1.0;
+                hasMovedPastThreshold = true;
+              }
+            } else {
+              // Scroll mode: Lock to 'pinch' if distChange >= 20
+              if (distChange >= 20) {
+                twoFingerLock = 'pinch';
+                pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
+                sendFrame({ t: 'ps' });
+                lastSentScale = 1.0;
+                hasMovedPastThreshold = true;
+              }
+            }
+          }
+
+          // Locked 2-finger actions
+          if (twoFingerLock === 'scroll' && mode === 'trackpad') {
+            // Existing 2-finger scroll
+            const prev0 = activeTouches[t0_touch.identifier];
+            const prev1 = activeTouches[t1_touch.identifier];
 
             if (prev0 && prev1) {
-              const dy0 = t0.clientY - prev0.y;
-              const dy1 = t1.clientY - prev1.y;
+              const dy0 = t0_touch.clientY - prev0.y;
+              const dy1 = t1_touch.clientY - prev1.y;
               const avgDy = (dy0 + dy1) / 2;
               if (Math.abs(avgDy) > 2) hasMovedPastThreshold = true;
 
@@ -1251,9 +1316,28 @@
                 sendFrame({ t: 's', dy: scrollY, dx: 0 });
               }
 
-              activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
-              activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
+              activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
+              activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
             }
+          } else if (twoFingerLock === 'pinch') {
+            if (pinchBaseDist > 0) {
+              const newScale = +(currentDist / pinchBaseDist).toFixed(3);
+              if (newScale !== lastSentScale) {
+                pendingScale = newScale;
+                if (!pinchRafPending) {
+                  pinchRafPending = true;
+                  requestAnimationFrame(() => {
+                    pinchRafPending = false;
+                    if (twoFingerLock === 'pinch' && pendingScale !== lastSentScale) {
+                      sendFrame({ t: 'pu', s: pendingScale });
+                      lastSentScale = pendingScale;
+                    }
+                  });
+                }
+              }
+            }
+            activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
+            activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
           }
         }
       }, { passive: false });
@@ -1262,6 +1346,38 @@
         const now = performance.now();
         const duration = now - touchStartTime;
 
+        // Clean End Safety for Pinch
+        if (twoFingerLock === 'pinch') {
+          sendFrame({ t: 'pe' });
+          twoFingerLock = 'none';
+          pinchBaseDist = 0;
+        }
+
+        // Two-Finger Gestures End Handling
+        if (twoFingerActive) {
+          if (e.touches.length === 0) {
+            // Both fingers have lifted
+            if (twoFingerLock === 'pending' && mode === 'trackpad') {
+              const tapDuration = now - t0;
+              if (tapDuration < 300 && !hasMovedPastThreshold) {
+                // 2-finger tap (< 300ms, not dragged) -> Right Click
+                sendFrame({ t: 'c', b: 'right', d: false });
+                safeVibrate([15, 25, 15]);
+              }
+            }
+            twoFingerActive = false;
+            twoFingerLock = 'none';
+            activeTouches = {};
+            touchVelocitySamples = [];
+            return;
+          } else {
+            // One finger lifted while one remains: keep twoFingerActive to suppress stray 1-finger events
+            activeTouches = {};
+            return;
+          }
+        }
+
+        // --- SINGLE FINGER TOUCHEND ---
         if (mode === 'scroll') {
           if (axisLock === 'locked_double_tap') {
             activeTouches = {};
@@ -1324,7 +1440,7 @@
             }
           }
         } else {
-          // --- TRACKPAD MODE ---
+          // --- TRACKPAD MODE (Single Finger Touchend) ---
           if (holdToExitTimer) {
             clearTimeout(holdToExitTimer);
             holdToExitTimer = null;
@@ -1362,10 +1478,6 @@
               sendFrame({ t: 'c', b: 'left', d: false });
               safeVibrate([15]);
             }, 180);
-          } else if (touchCountAtStart === 2 && !hasMovedPastThreshold && duration < 300) {
-            // 2-finger tap (< 300ms, not dragged) -> Right Click
-            sendFrame({ t: 'c', b: 'right', d: false });
-            safeVibrate([15, 25, 15]);
           }
         }
 
@@ -1386,6 +1498,12 @@
           sendFrame({ t: 'mu', b: 'left' });
           isDragging = false;
         }
+        if (twoFingerLock === 'pinch') {
+          sendFrame({ t: 'pe' });
+        }
+        twoFingerLock = 'none';
+        twoFingerActive = false;
+        pinchBaseDist = 0;
         holdToExitTriggered = false;
         stopInertia();
         activeTouches = {};

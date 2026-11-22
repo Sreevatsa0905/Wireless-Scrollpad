@@ -32,8 +32,26 @@ if CURRENT_OS == "Darwin":
     except ImportError:
         QUARTZ_AVAILABLE = False
 
-# Win32 SendInput Structures & Constants
+# Win32 SendInput & Touch Injection Structures & Constants
 if CURRENT_OS == "Windows":
+    # Enable Per-Monitor V2 DPI Awareness safely
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+    # Ensure desktop access
+    try:
+        hDesk = ctypes.windll.user32.OpenDesktopW("default", 0, False, 0x01FF)
+        if hDesk:
+            ctypes.windll.user32.SetThreadDesktop(hDesk)
+    except Exception:
+        pass
+
     ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
     class MOUSEINPUT(ctypes.Structure):
@@ -75,6 +93,48 @@ if CURRENT_OS == "Windows":
             ("u", _INPUT_UNION),
         ]
 
+    class POINT(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", wintypes.LONG),
+            ("top", wintypes.LONG),
+            ("right", wintypes.LONG),
+            ("bottom", wintypes.LONG),
+        ]
+
+    class POINTER_INFO(ctypes.Structure):
+        _fields_ = [
+            ("pointerType", wintypes.DWORD),
+            ("pointerId", wintypes.UINT),
+            ("frameId", wintypes.UINT),
+            ("pointerFlags", wintypes.DWORD),
+            ("sourceDevice", wintypes.HANDLE),
+            ("hwndTarget", wintypes.HWND),
+            ("ptPixelLocation", POINT),
+            ("ptHimetricLocation", POINT),
+            ("ptPixelLocationRaw", POINT),
+            ("ptHimetricLocationRaw", POINT),
+            ("dwTime", wintypes.DWORD),
+            ("historyCount", wintypes.UINT),
+            ("InputData", wintypes.INT),
+            ("KeyStates", wintypes.DWORD),
+            ("PerformanceCount", ctypes.c_uint64),
+            ("ButtonChangeType", wintypes.DWORD),
+        ]
+
+    class POINTER_TOUCH_INFO(ctypes.Structure):
+        _fields_ = [
+            ("pointerInfo", POINTER_INFO),
+            ("touchFlags", wintypes.DWORD),
+            ("touchMask", wintypes.DWORD),
+            ("rcContact", RECT),
+            ("rcContactRaw", RECT),
+            ("orientation", wintypes.UINT),
+            ("pressure", wintypes.UINT),
+        ]
+
     INPUT_MOUSE = 0
     INPUT_KEYBOARD = 1
 
@@ -88,6 +148,18 @@ if CURRENT_OS == "Windows":
 
     KEYEVENTF_EXTENDEDKEY = 0x0001
     KEYEVENTF_KEYUP = 0x0002
+
+    PT_TOUCH = 2
+    POINTER_FLAG_INRANGE = 0x00000002
+    POINTER_FLAG_INCONTACT = 0x00000004
+    POINTER_FLAG_DOWN = 0x00010000
+    POINTER_FLAG_UPDATE = 0x00020000
+    POINTER_FLAG_UP = 0x00040000
+
+    TOUCH_MASK_CONTACTAREA = 0x00000001
+    TOUCH_MASK_ORIENTATION = 0x00000002
+    TOUCH_MASK_PRESSURE = 0x00000004
+    TOUCH_FEEDBACK_NONE = 0x3
 
     EXTENDED_KEYS = {
         "left",
@@ -123,6 +195,29 @@ class InputController:
         self._accum_wheel_x = 0.0
         self._accum_move_x = 0.0
         self._accum_move_y = 0.0
+
+        self._touch_injection_ready = False
+        self._pinch_active = False
+        self._pinch_anchor_x = 0
+        self._pinch_anchor_y = 0
+        self._pinch_screen_w = 1920
+        self._pinch_screen_h = 1080
+
+        if self.os_name == "Windows":
+            try:
+                ctypes.windll.user32.InitializeTouchInjection.argtypes = [wintypes.UINT, wintypes.DWORD]
+                ctypes.windll.user32.InitializeTouchInjection.restype = wintypes.BOOL
+                res = ctypes.windll.user32.InitializeTouchInjection(2, TOUCH_FEEDBACK_NONE)
+                self._touch_injection_ready = bool(res)
+                if self._touch_injection_ready:
+                    ctypes.windll.user32.InjectTouchInput.argtypes = [wintypes.UINT, ctypes.POINTER(POINTER_TOUCH_INFO)]
+                    ctypes.windll.user32.InjectTouchInput.restype = wintypes.BOOL
+                    logger.info("Windows Touch Injection initialized successfully")
+                else:
+                    logger.warning(f"InitializeTouchInjection returned 0 (err={ctypes.GetLastError()})")
+            except Exception as e:
+                logger.warning(f"Failed to initialize touch injection: {e}")
+                self._touch_injection_ready = False
 
         self._pynput_mouse = PynputMouse() if PYNPUT_AVAILABLE else None
         self._pynput_keyboard = PynputKeyboard() if PYNPUT_AVAILABLE else None
@@ -202,6 +297,21 @@ class InputController:
         if dwell > 0:
             time.sleep(dwell)
         self.key_up(key_name)
+
+    def pinch_start(self):
+        """Initiates smooth optical pinch-to-zoom."""
+        if self.os_name == "Windows" and self._touch_injection_ready:
+            self._pinch_start_windows()
+
+    def pinch_update(self, scale: float):
+        """Updates smooth optical pinch-to-zoom scaling factor."""
+        if self.os_name == "Windows" and self._touch_injection_ready:
+            self._pinch_update_windows(scale)
+
+    def pinch_end(self):
+        """Ends smooth optical pinch-to-zoom and restores cursor visibility."""
+        if self.os_name == "Windows" and self._touch_injection_ready:
+            self._pinch_end_windows()
 
     # --- Windows Implementation ---
     def _scroll_windows(self, dx: float, dy: float):
@@ -367,6 +477,100 @@ class InputController:
         arr = (INPUT * 1)(inp)
         ctypes.windll.user32.SendInput(1, arr, ctypes.sizeof(INPUT))
         return True
+
+    def _create_touch_contact(self, pid: int, x: int, y: int, flags: int):
+        t = POINTER_TOUCH_INFO()
+        t.pointerInfo.pointerType = PT_TOUCH
+        t.pointerInfo.pointerId = pid
+        t.pointerInfo.ptPixelLocation.x = int(x)
+        t.pointerInfo.ptPixelLocation.y = int(y)
+        t.pointerInfo.pointerFlags = flags
+        t.touchFlags = 0
+        t.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE
+        t.rcContact.left = int(x - 2)
+        t.rcContact.right = int(x + 2)
+        t.rcContact.top = int(y - 2)
+        t.rcContact.bottom = int(y + 2)
+        t.orientation = 90
+        t.pressure = 512
+        return t
+
+    def _pinch_start_windows(self):
+        try:
+            pt = POINT()
+            ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+            sw = ctypes.windll.user32.GetSystemMetrics(0)  # SM_CXSCREEN
+            sh = ctypes.windll.user32.GetSystemMetrics(1)  # SM_CYSCREEN
+            self._pinch_screen_w = max(sw, 800)
+            self._pinch_screen_h = max(sh, 600)
+
+            # Clamp anchor_x inside [200, screen_w - 200] (or center if screen < 400)
+            if self._pinch_screen_w > 400:
+                anchor_x = max(200, min(pt.x, self._pinch_screen_w - 200))
+            else:
+                anchor_x = self._pinch_screen_w // 2
+
+            # Clamp anchor_y inside [50, screen_h - 50]
+            anchor_y = max(50, min(pt.y, self._pinch_screen_h - 50))
+
+            self._pinch_anchor_x = anchor_x
+            self._pinch_anchor_y = anchor_y
+
+            flags = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
+            arr = (POINTER_TOUCH_INFO * 2)(
+                self._create_touch_contact(0, anchor_x - 60, anchor_y, flags),
+                self._create_touch_contact(1, anchor_x + 60, anchor_y, flags),
+            )
+            res = ctypes.windll.user32.InjectTouchInput(2, arr)
+            self._pinch_active = bool(res)
+        except Exception as e:
+            logger.warning(f"Error during pinch_start_windows: {e}")
+            self._pinch_active = False
+
+    def _pinch_update_windows(self, scale: float):
+        if not self._pinch_active:
+            return
+        try:
+            max_half = max(20, min(self._pinch_anchor_x - 10, self._pinch_screen_w - 10 - self._pinch_anchor_x))
+            half_dist = int(max(15, min(60.0 * scale, max_half)))
+
+            flags = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
+            arr = (POINTER_TOUCH_INFO * 2)(
+                self._create_touch_contact(0, self._pinch_anchor_x - half_dist, self._pinch_anchor_y, flags),
+                self._create_touch_contact(1, self._pinch_anchor_x + half_dist, self._pinch_anchor_y, flags),
+            )
+            ctypes.windll.user32.InjectTouchInput(2, arr)
+        except Exception as e:
+            logger.warning(f"Error during pinch_update_windows: {e}")
+
+    def _pinch_end_windows(self):
+        if not self._pinch_active:
+            return
+        self._pinch_active = False
+        try:
+            flags = POINTER_FLAG_UP
+            arr = (POINTER_TOUCH_INFO * 2)(
+                self._create_touch_contact(0, self._pinch_anchor_x - 60, self._pinch_anchor_y, flags),
+                self._create_touch_contact(1, self._pinch_anchor_x + 60, self._pinch_anchor_y, flags),
+            )
+            ctypes.windll.user32.InjectTouchInput(2, arr)
+        except Exception as e:
+            logger.warning(f"Error during pinch_end_windows touch up: {e}")
+
+        # Send tiny relative mouse nudge (+1, -1) via SendInput(MOUSEEVENTF_MOVE) to restore visible cursor
+        try:
+            nudge1 = INPUT(
+                type=INPUT_MOUSE,
+                u=_INPUT_UNION(mi=MOUSEINPUT(dx=1, dy=1, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)),
+            )
+            nudge2 = INPUT(
+                type=INPUT_MOUSE,
+                u=_INPUT_UNION(mi=MOUSEINPUT(dx=-1, dy=-1, mouseData=0, dwFlags=MOUSEEVENTF_MOVE, time=0, dwExtraInfo=0)),
+            )
+            arr_nudge = (INPUT * 2)(nudge1, nudge2)
+            ctypes.windll.user32.SendInput(2, arr_nudge, ctypes.sizeof(INPUT))
+        except Exception as e:
+            logger.warning(f"Error during cursor restore nudge: {e}")
 
     # --- macOS Quartz Implementation ---
     def _scroll_macos_quartz(self, dx: float, dy: float):

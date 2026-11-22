@@ -72,12 +72,18 @@
       opacity: 0;
     }
 
-    /* Top Left Settings Button */
-    #btn-settings-top {
+    /* Top Left Bar */
+    #top-bar-left {
       position: absolute;
       top: env(safe-area-inset-top, 12px);
       left: 14px;
       z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .top-btn {
       width: 32px;
       height: 28px;
       padding: 0;
@@ -95,15 +101,15 @@
       touch-action: manipulation;
     }
 
-    #btn-settings-top:active {
+    .top-btn:active {
       background: rgba(35, 35, 40, 0.85);
       color: #ffffff;
       transform: scale(0.92);
     }
 
-    #btn-settings-top svg {
-      width: 16px;
-      height: 16px;
+    .top-btn svg {
+      width: 15px;
+      height: 15px;
       fill: currentColor;
     }
 
@@ -530,10 +536,15 @@
     </div>
   </div>
 
-  <!-- Settings Button in Top-Left -->
-  <button id="btn-settings-top" title="Settings" aria-label="Settings">
-    <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
-  </button>
+  <!-- Top Left: Settings & Fullscreen -->
+  <div id="top-bar-left">
+    <button id="btn-settings-top" class="top-btn" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+    </button>
+    <button id="btn-fullscreen" class="top-btn" title="Toggle Fullscreen" aria-label="Toggle Fullscreen">
+      <svg id="fullscreen-icon" viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+    </button>
+  </div>
 
   <!-- Status Indicator in Top-Right -->
   <div id="status-bar">
@@ -618,6 +629,18 @@
           <span class="switch-slider"></span>
         </label>
       </div>
+
+      <!-- Haptic Feedback -->
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Haptic Feedback</div>
+          <div class="setting-desc">Vibrate on taps and blind gestures</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="haptics-toggle" checked>
+          <span class="switch-slider"></span>
+        </label>
+      </div>
     </div>
   </div>
 
@@ -631,6 +654,7 @@
         sensitivity: 1.2,
         natural: true,
         dimScreen: false,
+        haptics: true,
         autoSpeed: 2, // 1 to 5
       };
 
@@ -638,24 +662,39 @@
       let isAutoScrolling = false;
       let autoScrollIntervalId = null;
 
-      // Inertia Physics State
+      // Inertia Physics State (Scroll Mode)
       let inertiaAnimId = null;
       let releaseVelocity = 0;
       let lastFrameTime = 0;
       const FRICTION = 0.94; // Exponential decay per frame
 
-      // Touch Tracking
+      // Touch & Transmission Tracking
       let activeTouches = {};
       let touchVelocitySamples = [];
       let pendingDeltaX = 0;
       let pendingDeltaY = 0;
       let rafScheduled = false;
 
-      // Trackpad Gesture State
+      // Trackpad EMA Jitter Filter
+      let emaDx = 0;
+      let emaDy = 0;
+      const EMA_ALPHA = 0.72;
+
+      // Gesture State Machine
+      let touchStartX = 0;
+      let touchStartY = 0;
       let touchStartTime = 0;
       let touchStartPos = { x: 0, y: 0 };
-      let hasMovedSignificantly = false;
       let touchCountAtStart = 0;
+      let axisLock = 'none'; // 'none', 'vertical', 'horizontal', 'locked_double_tap'
+      let isHorizontalCandidate = false;
+
+      // Blind Mode Switching (Double-tap & Long-press)
+      let lastTapTime = 0;
+      let lastTapPos = { x: 0, y: 0 };
+      let longPressTimer = null;
+      let longPressTriggered = false;
+      let hasMovedPastThreshold = false;
 
       // WebSocket Connection
       let ws = null;
@@ -681,6 +720,8 @@
 
       const btnMode = document.getElementById('btn-mode');
       const btnSettingsTop = document.getElementById('btn-settings-top');
+      const btnFullscreen = document.getElementById('btn-fullscreen');
+      const fullscreenIcon = document.getElementById('fullscreen-icon');
       const settingsModal = document.getElementById('settings-modal');
       const btnCloseSettings = document.getElementById('btn-close-settings');
 
@@ -688,7 +729,36 @@
       const sensitivityValue = document.getElementById('sensitivity-value');
       const naturalToggle = document.getElementById('natural-toggle');
       const dimToggle = document.getElementById('dim-toggle');
+      const hapticsToggle = document.getElementById('haptics-toggle');
       const dimOverlay = document.getElementById('dim-overlay');
+
+      // --- Safe Haptics Helper ---
+      function safeVibrate(pattern) {
+        if (!settings.haptics) return;
+        try {
+          if ('vibrate' in navigator) {
+            navigator.vibrate(pattern);
+          }
+        } catch (_) {}
+      }
+
+      // --- Mode Management ---
+      function setMode(newMode) {
+        mode = newMode;
+        if (mode === 'trackpad') {
+          btnMode.textContent = 'Trackpad';
+          btnMode.classList.add('trackpad');
+          modeIndicator.textContent = 'TRACKPAD';
+          padHint.innerHTML = '1-finger move cursor & tap to click<br><span style="font-size:11px; color:#3a3a40;">Hold 400ms to exit • 2-finger tap right-click</span>';
+          padHint.classList.remove('hidden');
+        } else {
+          btnMode.textContent = 'Scroll';
+          btnMode.classList.remove('trackpad');
+          modeIndicator.textContent = 'SCROLL';
+          padHint.innerHTML = 'Swipe vertically to scroll • Double-tap for trackpad<br><span style="font-size:11px; color:#3a3a40;">Swipe horizontally for chapters • Zero latency</span>';
+          padHint.classList.remove('hidden');
+        }
+      }
 
       // --- Settings Persistence ---
       function loadSettings() {
@@ -705,6 +775,7 @@
         sensitivityValue.textContent = settings.sensitivity.toFixed(1) + 'x';
         naturalToggle.checked = settings.natural;
         dimToggle.checked = settings.dimScreen;
+        if (hapticsToggle) hapticsToggle.checked = settings.haptics;
         dimOverlay.classList.toggle('active', settings.dimScreen);
         speedDisplay.textContent = settings.autoSpeed + 'x';
       }
@@ -817,9 +888,9 @@
             }
           } else {
             // Trackpad move frame: {"t":"m","dx":...,"dy":...}
-            const trackpadScale = settings.sensitivity * 1.25;
-            const dx = Math.round(pendingDeltaX * trackpadScale);
-            const dy = Math.round(pendingDeltaY * trackpadScale);
+            // Stop calling Math.round(); send floats rounded to 2 decimals
+            const dx = +(pendingDeltaX).toFixed(2);
+            const dy = +(pendingDeltaY).toFixed(2);
             if (dx !== 0 || dy !== 0) {
               sendFrame({ t: 'm', dx: dx, dy: dy });
             }
@@ -924,20 +995,52 @@
 
         if (touches.length === 1) {
           const t = touches[0];
-          activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: performance.now() };
-          touchStartTime = performance.now();
+          const now = performance.now();
+          activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
+          touchStartTime = now;
           touchStartPos = { x: t.clientX, y: t.clientY };
-          hasMovedSignificantly = false;
+          touchStartX = t.clientX;
+          touchStartY = t.clientY;
+          axisLock = 'none';
+          isHorizontalCandidate = false;
+          hasMovedPastThreshold = false;
           touchVelocitySamples = [];
+          emaDx = 0;
+          emaDy = 0;
+
+          if (mode === 'scroll') {
+            const timeSinceLastTap = now - lastTapTime;
+            const distFromLastTap = Math.hypot(t.clientX - lastTapPos.x, t.clientY - lastTapPos.y);
+            if (timeSinceLastTap < 280 && distFromLastTap < 12) {
+              // Double-tap anywhere on the pad: Switch to Trackpad mode
+              setMode('trackpad');
+              safeVibrate([25, 35, 25]);
+              lastTapTime = 0;
+              axisLock = 'locked_double_tap';
+              return;
+            }
+          } else {
+            // Trackpad mode: 400ms stationary hold switches back to Scroll mode
+            longPressTriggered = false;
+            if (longPressTimer) clearTimeout(longPressTimer);
+            longPressTimer = setTimeout(() => {
+              longPressTriggered = true;
+              setMode('scroll');
+              safeVibrate([40]);
+            }, 400);
+          }
         } else if (touches.length === 2 && mode === 'trackpad') {
-          // 2-finger trackpad gesture setup
+          if (longPressTimer) {
+            clearTimeout(longPressTimer);
+            longPressTimer = null;
+          }
           activeTouches = {};
           for (let i = 0; i < touches.length; i++) {
             const t = touches[i];
             activeTouches[t.identifier] = { x: t.clientX, y: t.clientY };
           }
           touchStartTime = performance.now();
-          hasMovedSignificantly = false;
+          hasMovedPastThreshold = false;
         }
 
         // Hide hint after first interaction
@@ -953,22 +1056,46 @@
         const touches = e.touches;
 
         if (mode === 'scroll') {
-          // --- SCROLL MODE (Single finger scroll with inertia) ---
+          // --- SCROLL MODE (Single finger vertical scroll or blind chapter swipe candidate) ---
+          if (axisLock === 'locked_double_tap') return;
+
           if (touches.length >= 1) {
             const t = touches[0];
             const prev = activeTouches[t.identifier];
             if (prev) {
-              const dx = t.clientX - prev.x;
-              const dy = t.clientY - prev.y;
+              const rawDx = t.clientX - prev.x;
+              const rawDy = t.clientY - prev.y;
               const dt = Math.max(now - prev.time, 1);
 
-              queueDelta(dx, dy);
+              const totalDx = t.clientX - touchStartX;
+              const totalDy = t.clientY - touchStartY;
+              const totalDist = Math.hypot(totalDx, totalDy);
 
-              // Maintain rolling window for release velocity (last 5 samples)
-              touchVelocitySamples.push({ dy: dy, dt: dt, v: dy / dt });
-              if (touchVelocitySamples.length > 5) {
-                touchVelocitySamples.shift();
+              // Determine axis lock once movement exceeds 15px
+              if (axisLock === 'none' && totalDist >= 15) {
+                if (Math.abs(totalDy) >= Math.abs(totalDx)) {
+                  axisLock = 'vertical';
+                } else {
+                  // Horizontal swipe candidate: must start at least 40px away from viewport edges
+                  const isSafeFromEdge = touchStartX >= 40 && touchStartX <= (window.innerWidth - 40);
+                  if (isSafeFromEdge) {
+                    axisLock = 'horizontal';
+                    isHorizontalCandidate = true;
+                  } else {
+                    axisLock = 'vertical';
+                  }
+                }
               }
+
+              if (axisLock === 'vertical' || axisLock === 'none') {
+                queueDelta(rawDx, rawDy);
+
+                touchVelocitySamples.push({ dy: rawDy, dt: dt, v: rawDy / dt });
+                if (touchVelocitySamples.length > 5) {
+                  touchVelocitySamples.shift();
+                }
+              }
+              // If axisLock === 'horizontal', vertical scrolling is blocked
 
               activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             }
@@ -980,15 +1107,44 @@
             const t = touches[0];
             const prev = activeTouches[t.identifier];
             if (prev) {
-              const dx = t.clientX - prev.x;
-              const dy = t.clientY - prev.y;
-              const dist = Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y);
-              if (dist > 8) hasMovedSignificantly = true;
+              const rawDx = t.clientX - prev.x;
+              const rawDy = t.clientY - prev.y;
+              const rawDt = now - prev.time;
+              const dt = Math.max(4, Math.min(rawDt, 50)); // clamp safely between 4ms and 50ms
 
-              queueDelta(dx, dy);
+              const distFromStart = Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y);
+              if (distFromStart > 10) {
+                if (longPressTimer) {
+                  clearTimeout(longPressTimer);
+                  longPressTimer = null;
+                }
+                hasMovedPastThreshold = true;
+              }
+
+              if (!longPressTriggered) {
+                // 1. Jitter filter: EMA low-pass filter (alpha = 0.72)
+                emaDx = EMA_ALPHA * rawDx + (1 - EMA_ALPHA) * emaDx;
+                emaDy = EMA_ALPHA * rawDy + (1 - EMA_ALPHA) * emaDy;
+
+                // 2. Velocity-based pointer ballistics: gain = baseGain * (1 + (v / 0.8)^1.35)
+                const v = Math.hypot(rawDx, rawDy) / dt;
+                const baseGain = 0.75 * settings.sensitivity;
+                const maxGain = 4.5 * Math.max(1, settings.sensitivity);
+                const gain = Math.min(baseGain * (1 + Math.pow(v / 0.8, 1.35)), maxGain);
+
+                const scaledDx = emaDx * gain;
+                const scaledDy = emaDy * gain;
+
+                queueDelta(scaledDx, scaledDy);
+              }
+
               activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             }
           } else if (touches.length === 2) {
+            if (longPressTimer) {
+              clearTimeout(longPressTimer);
+              longPressTimer = null;
+            }
             // 2-finger scroll
             const t0 = touches[0];
             const t1 = touches[1];
@@ -999,7 +1155,7 @@
               const dy0 = t0.clientY - prev0.y;
               const dy1 = t1.clientY - prev1.y;
               const avgDy = (dy0 + dy1) / 2;
-              if (Math.abs(avgDy) > 2) hasMovedSignificantly = true;
+              if (Math.abs(avgDy) > 2) hasMovedPastThreshold = true;
 
               const scale = settings.sensitivity * 1.6;
               const sign = settings.natural ? 1 : -1;
@@ -1020,36 +1176,71 @@
         const duration = now - touchStartTime;
 
         if (mode === 'scroll') {
-          // Calculate release velocity for inertia
-          if (touchVelocitySamples.length > 0) {
-            // Weighted average favoring recent samples
-            let totalWeight = 0;
-            let weightedV = 0;
-            for (let i = 0; i < touchVelocitySamples.length; i++) {
-              const weight = i + 1;
-              weightedV += touchVelocitySamples[i].v * weight;
-              totalWeight += weight;
-            }
-            const avgVelocity = weightedV / totalWeight;
+          if (axisLock === 'locked_double_tap') {
+            activeTouches = {};
+            touchVelocitySamples = [];
+            return;
+          }
 
-            // If user stopped finger before lifting, velocity is near 0
-            const lastSample = touchVelocitySamples[touchVelocitySamples.length - 1];
-            if (now - activeTouches[Object.keys(activeTouches)[0]]?.time < 80) {
-              startInertia(avgVelocity);
+          const endX = e.changedTouches[0]?.clientX || touchStartPos.x;
+          const endY = e.changedTouches[0]?.clientY || touchStartPos.y;
+          const totalDx = endX - touchStartX;
+          const totalDy = endY - touchStartY;
+          const totalDist = Math.hypot(totalDx, totalDy);
+
+          // Horizontal swipe check: |totalDx| >= 110, |totalDx| > 2.5 * |totalDy|, duration < 350ms
+          if (isHorizontalCandidate && Math.abs(totalDx) >= 110 && Math.abs(totalDx) > 2.5 * Math.abs(totalDy) && duration < 350) {
+            if (totalDx < 0) {
+              // Swipe Left -> Next Chapter (Right arrow)
+              sendFrame({ t: 'k', k: 'right' });
+              safeVibrate([20, 40, 20]);
+            } else {
+              // Swipe Right -> Prev Chapter (Left arrow)
+              sendFrame({ t: 'k', k: 'left' });
+              safeVibrate([35]);
+            }
+            lastTapTime = 0;
+          } else if (duration < 280 && totalDist < 12) {
+            // Quick stationary tap: record for potential double-tap
+            lastTapTime = now;
+            lastTapPos = { x: touchStartX, y: touchStartY };
+          } else {
+            lastTapTime = 0;
+            // Vertical scroll momentum inertia
+            if (touchVelocitySamples.length > 0) {
+              let totalWeight = 0;
+              let weightedV = 0;
+              for (let i = 0; i < touchVelocitySamples.length; i++) {
+                const weight = i + 1;
+                weightedV += touchVelocitySamples[i].v * weight;
+                totalWeight += weight;
+              }
+              const avgVelocity = weightedV / totalWeight;
+
+              if (now - (activeTouches[Object.keys(activeTouches)[0]]?.time || 0) < 80) {
+                startInertia(avgVelocity);
+              }
             }
           }
         } else {
-          // TRACKPAD MODE CLICK DETECTION:
-          // 1-finger tap without significant move (< 250ms, < 8px) -> Left Click
-          if (touchCountAtStart === 1 && !hasMovedSignificantly && duration < 250) {
+          // --- TRACKPAD MODE ---
+          if (longPressTimer) {
+            clearTimeout(longPressTimer);
+            longPressTimer = null;
+          }
+
+          if (longPressTriggered) {
+            longPressTriggered = false;
+          } else if (touchCountAtStart === 1 && !hasMovedPastThreshold && duration < 220) {
+            // 1-finger quick tap (< 220ms, < 10px move) -> immediate Left Click
             sendFrame({ t: 'c', b: 'left', d: false });
-            if (navigator.vibrate) navigator.vibrate(20);
-          }
-          // 2-finger tap (< 300ms, not dragged) -> Right Click
-          else if (touchCountAtStart === 2 && !hasMovedSignificantly && duration < 300) {
+            safeVibrate([15]);
+          } else if (touchCountAtStart === 2 && !hasMovedPastThreshold && duration < 300) {
+            // 2-finger tap (< 300ms, not dragged) -> Right Click
             sendFrame({ t: 'c', b: 'right', d: false });
-            if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
+            safeVibrate([15, 25, 15]);
           }
+          // Note: lifting finger after dragging moves cursor and NEVER auto-clicks
         }
 
         activeTouches = {};
@@ -1057,6 +1248,11 @@
       }, { passive: false });
 
       touchpad.addEventListener('touchcancel', function () {
+        if (longPressTimer) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+        longPressTriggered = false;
         stopInertia();
         activeTouches = {};
         touchVelocitySamples = [];
@@ -1065,12 +1261,12 @@
       // --- Chapter Keys ---
       btnPrev.addEventListener('click', () => {
         sendFrame({ t: 'k', k: 'left' });
-        if (navigator.vibrate) navigator.vibrate(25);
+        safeVibrate([25]);
       });
 
       btnNext.addEventListener('click', () => {
         sendFrame({ t: 'k', k: 'right' });
-        if (navigator.vibrate) navigator.vibrate(25);
+        safeVibrate([25]);
       });
 
       // --- Auto-Scroll UI ---
@@ -1102,22 +1298,44 @@
 
       // --- Mode Toggle ---
       btnMode.addEventListener('click', () => {
-        if (mode === 'scroll') {
-          mode = 'trackpad';
-          btnMode.textContent = 'Trackpad';
-          btnMode.classList.add('trackpad');
-          modeIndicator.textContent = 'TRACKPAD';
-          padHint.innerHTML = '1-finger move cursor & tap to click<br><span style="font-size:11px; color:#3a3a40;">2-finger tap right-click • 2-finger scroll</span>';
-          padHint.classList.remove('hidden');
-        } else {
-          mode = 'scroll';
-          btnMode.textContent = 'Scroll';
-          btnMode.classList.remove('trackpad');
-          modeIndicator.textContent = 'SCROLL';
-          padHint.innerHTML = 'Swipe anywhere with one finger to scroll<br><span style="font-size:11px; color:#3a3a40;">Inertia physics enabled • Zero latency</span>';
-          padHint.classList.remove('hidden');
-        }
+        setMode(mode === 'scroll' ? 'trackpad' : 'scroll');
       });
+
+      // --- Fullscreen Toggle ---
+      function updateFullscreenIcon() {
+        const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+        if (fullscreenIcon) {
+          if (isFs) {
+            fullscreenIcon.innerHTML = '<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>';
+          } else {
+            fullscreenIcon.innerHTML = '<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>';
+          }
+        }
+      }
+
+      document.addEventListener('fullscreenchange', updateFullscreenIcon);
+      document.addEventListener('webkitfullscreenchange', updateFullscreenIcon);
+
+      if (btnFullscreen) {
+        btnFullscreen.addEventListener('click', () => {
+          try {
+            if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+              const docEl = document.documentElement;
+              if (docEl.requestFullscreen) {
+                docEl.requestFullscreen().catch(() => {});
+              } else if (docEl.webkitRequestFullscreen) {
+                docEl.webkitRequestFullscreen();
+              }
+            } else {
+              if (document.exitFullscreen) {
+                document.exitFullscreen().catch(() => {});
+              } else if (document.webkitExitFullscreen) {
+                document.webkitExitFullscreen();
+              }
+            }
+          } catch (_) {}
+        });
+      }
 
       // --- Bottom Strip Collapse ---
       collapseHandle.addEventListener('click', () => {
@@ -1159,6 +1377,13 @@
         dimOverlay.classList.toggle('active', settings.dimScreen);
         saveSettings();
       });
+
+      if (hapticsToggle) {
+        hapticsToggle.addEventListener('change', (e) => {
+          settings.haptics = e.target.checked;
+          saveSettings();
+        });
+      }
 
       // --- Startup ---
       loadSettings();

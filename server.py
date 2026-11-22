@@ -196,7 +196,9 @@ async def websocket_endpoint(websocket: WebSocket):
             elif msg_type == "k":
                 key_name = str(data.get("k", ""))
                 if key_name:
-                    input_controller.key(key_name)
+                    input_controller.key_down(key_name)
+                    await asyncio.sleep(0.035)
+                    input_controller.key_up(key_name)
 
             # 5. Heartbeat ping
             elif msg_type == "p":

@@ -506,27 +506,63 @@
       transform: translateX(20px);
     }
 
-    /* Dim Screen Overlay */
-    #dim-overlay {
+    /* Chapter Swipe Flash Indicator */
+    #chapter-flash {
       position: fixed;
-      top: 0;
-      left: 0;
-      width: 100vw;
-      height: 100vh;
-      background-color: rgba(0, 0, 0, 0.78);
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) scale(0.85);
+      font-size: 54px;
+      font-weight: 300;
+      line-height: 1;
+      color: rgba(255, 255, 255, 0.28);
       pointer-events: none;
-      z-index: 5;
-      display: none;
+      z-index: 15;
+      opacity: 0;
+      transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.2, 0.9, 0.3, 1);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 84px;
+      height: 84px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.04);
+      backdrop-filter: blur(4px);
+      -webkit-backdrop-filter: blur(4px);
     }
 
-    #dim-overlay.active {
-      display: block;
+    #chapter-flash.flash {
+      opacity: 1;
+      transform: translate(-50%, -50%) scale(1.05);
+    }
+
+    /* Stealth Dim UI Mode (kills all glare in pitch-black rooms) */
+    body.stealth-dim #top-bar-left,
+    body.stealth-dim #status-bar,
+    body.stealth-dim #control-strip {
+      opacity: 0.06;
+      transition: opacity 0.35s ease;
+    }
+
+    /* Momentary wake on interaction when dimmed */
+    body.stealth-dim.ui-awake #top-bar-left,
+    body.stealth-dim.ui-awake #status-bar,
+    body.stealth-dim.ui-awake #control-strip {
+      opacity: 0.5;
+      transition: opacity 0.2s ease;
+    }
+
+    /* While Settings Modal is open, never dim the UI */
+    body.settings-open #top-bar-left,
+    body.settings-open #status-bar,
+    body.settings-open #control-strip {
+      opacity: 1 !important;
     }
   </style>
 </head>
 <body>
-  <!-- Ultra-Dim Overlay for Night Reading -->
-  <div id="dim-overlay"></div>
+  <!-- Faint Chapter Swipe Flash Indicator -->
+  <div id="chapter-flash"></div>
 
   <!-- Touch surface -->
   <div id="touchpad">
@@ -594,15 +630,27 @@
         <button id="btn-close-settings" class="close-btn">✕</button>
       </div>
 
-      <!-- Sensitivity -->
+      <!-- Scroll Sensitivity -->
       <div class="setting-row">
         <div>
           <div class="setting-label">Scroll Sensitivity</div>
-          <div class="setting-desc">Speed of single-finger movement</div>
+          <div class="setting-desc">Speed of single-finger scrolling</div>
         </div>
         <div class="slider-box">
           <input type="range" id="sensitivity-slider" class="range-input" min="0.5" max="4.0" step="0.1" value="1.2">
           <span id="sensitivity-value" class="slider-val">1.2x</span>
+        </div>
+      </div>
+
+      <!-- Trackpad Sensitivity -->
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Trackpad Sensitivity</div>
+          <div class="setting-desc">Cursor speed in trackpad mode</div>
+        </div>
+        <div class="slider-box">
+          <input type="range" id="trackpad-sensitivity-slider" class="range-input" min="0.5" max="3.0" step="0.1" value="1.2">
+          <span id="trackpad-sensitivity-value" class="slider-val">1.2x</span>
         </div>
       </div>
 
@@ -652,6 +700,7 @@
       const STORAGE_KEY = 'scrollpad_settings';
       const settings = {
         sensitivity: 1.2,
+        trackpadSensitivity: 1.2,
         natural: true,
         dimScreen: false,
         haptics: true,
@@ -675,10 +724,11 @@
       let pendingDeltaY = 0;
       let rafScheduled = false;
 
-      // Trackpad EMA Jitter Filter
+      // Trackpad EMA Jitter Filter & Speed Smoothing
       let emaDx = 0;
       let emaDy = 0;
       const EMA_ALPHA = 0.72;
+      let smoothedV = 0;
 
       // Gesture State Machine
       let touchStartX = 0;
@@ -707,8 +757,10 @@
       const padHint = document.getElementById('pad-hint');
       const statusDot = document.getElementById('status-dot');
       const modeIndicator = document.getElementById('mode-indicator');
+      const topBarLeft = document.getElementById('top-bar-left');
       const controlStrip = document.getElementById('control-strip');
       const collapseHandle = document.getElementById('collapse-handle');
+      const chapterFlash = document.getElementById('chapter-flash');
 
       const btnPrev = document.getElementById('btn-prev');
       const btnNext = document.getElementById('btn-next');
@@ -727,10 +779,38 @@
 
       const sensitivitySlider = document.getElementById('sensitivity-slider');
       const sensitivityValue = document.getElementById('sensitivity-value');
+      const trackpadSensitivitySlider = document.getElementById('trackpad-sensitivity-slider');
+      const trackpadSensitivityValue = document.getElementById('trackpad-sensitivity-value');
       const naturalToggle = document.getElementById('natural-toggle');
       const dimToggle = document.getElementById('dim-toggle');
       const hapticsToggle = document.getElementById('haptics-toggle');
-      const dimOverlay = document.getElementById('dim-overlay');
+
+      // --- Chapter Swipe Flash Helper ---
+      let flashTimeoutId = null;
+      function showChapterFlash(symbol) {
+        if (!chapterFlash) return;
+        chapterFlash.textContent = symbol;
+        chapterFlash.classList.add('flash');
+        if (flashTimeoutId) clearTimeout(flashTimeoutId);
+        flashTimeoutId = setTimeout(() => {
+          chapterFlash.classList.remove('flash');
+        }, 250);
+      }
+
+      // --- Stealth Dim Mode Helpers ---
+      let wakeDimTimer = null;
+      function updateDimUi() {
+        document.body.classList.toggle('stealth-dim', !!settings.dimScreen);
+      }
+
+      function wakeDimUi() {
+        if (!settings.dimScreen) return;
+        document.body.classList.add('ui-awake');
+        if (wakeDimTimer) clearTimeout(wakeDimTimer);
+        wakeDimTimer = setTimeout(() => {
+          document.body.classList.remove('ui-awake');
+        }, 2000);
+      }
 
       // --- Safe Haptics Helper ---
       function safeVibrate(pattern) {
@@ -771,12 +851,20 @@
           console.warn('Failed to load settings from localStorage', e);
         }
 
+        if (typeof settings.trackpadSensitivity !== 'number') {
+          settings.trackpadSensitivity = 1.2;
+        }
+
         sensitivitySlider.value = settings.sensitivity;
         sensitivityValue.textContent = settings.sensitivity.toFixed(1) + 'x';
+        if (trackpadSensitivitySlider) {
+          trackpadSensitivitySlider.value = settings.trackpadSensitivity;
+          trackpadSensitivityValue.textContent = settings.trackpadSensitivity.toFixed(1) + 'x';
+        }
         naturalToggle.checked = settings.natural;
         dimToggle.checked = settings.dimScreen;
         if (hapticsToggle) hapticsToggle.checked = settings.haptics;
-        dimOverlay.classList.toggle('active', settings.dimScreen);
+        updateDimUi();
         speedDisplay.textContent = settings.autoSpeed + 'x';
       }
 
@@ -1007,6 +1095,7 @@
           touchVelocitySamples = [];
           emaDx = 0;
           emaDy = 0;
+          smoothedV = 0;
 
           if (mode === 'scroll') {
             const timeSinceLastTap = now - lastTapTime;
@@ -1076,8 +1165,8 @@
                 if (Math.abs(totalDy) >= Math.abs(totalDx)) {
                   axisLock = 'vertical';
                 } else {
-                  // Horizontal swipe candidate: must start at least 40px away from viewport edges
-                  const isSafeFromEdge = touchStartX >= 40 && touchStartX <= (window.innerWidth - 40);
+                  // Horizontal swipe candidate: must start at least 32px away from viewport edges
+                  const isSafeFromEdge = touchStartX >= 32 && touchStartX <= (window.innerWidth - 32);
                   if (isSafeFromEdge) {
                     axisLock = 'horizontal';
                     isHorizontalCandidate = true;
@@ -1110,7 +1199,7 @@
               const rawDx = t.clientX - prev.x;
               const rawDy = t.clientY - prev.y;
               const rawDt = now - prev.time;
-              const dt = Math.max(4, Math.min(rawDt, 50)); // clamp safely between 4ms and 50ms
+              const dt = Math.max(8, Math.min(rawDt, 50)); // clamp safely between 8ms and 50ms
 
               const distFromStart = Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y);
               if (distFromStart > 10) {
@@ -1126,11 +1215,15 @@
                 emaDx = EMA_ALPHA * rawDx + (1 - EMA_ALPHA) * emaDx;
                 emaDy = EMA_ALPHA * rawDy + (1 - EMA_ALPHA) * emaDy;
 
-                // 2. Velocity-based pointer ballistics: gain = baseGain * (1 + (v / 0.8)^1.35)
-                const v = Math.hypot(rawDx, rawDy) / dt;
-                const baseGain = 0.75 * settings.sensitivity;
-                const maxGain = 4.5 * Math.max(1, settings.sensitivity);
-                const gain = Math.min(baseGain * (1 + Math.pow(v / 0.8, 1.35)), maxGain);
+                // 2. Smooth instantaneous speed v using EMA
+                const rawV = Math.hypot(rawDx, rawDy) / dt;
+                smoothedV = 0.35 * rawV + 0.65 * smoothedV;
+
+                // 3. Smooth, predictable ramp with higher baseline and gentle cap
+                const baseGain = 1.5 * settings.trackpadSensitivity;
+                const speedBonus = Math.min(smoothedV, 1.8) * 0.45;
+                const maxGain = 2.6 * settings.trackpadSensitivity;
+                const gain = Math.min(baseGain * (1 + speedBonus), maxGain);
 
                 const scaledDx = emaDx * gain;
                 const scaledDy = emaDy * gain;
@@ -1188,16 +1281,19 @@
           const totalDy = endY - touchStartY;
           const totalDist = Math.hypot(totalDx, totalDy);
 
-          // Horizontal swipe check: |totalDx| >= 110, |totalDx| > 2.5 * |totalDy|, duration < 350ms
-          if (isHorizontalCandidate && Math.abs(totalDx) >= 110 && Math.abs(totalDx) > 2.5 * Math.abs(totalDy) && duration < 350) {
+          // Relaxed horizontal chapter swipe check:
+          // startX >= 32px (enforced in candidate lock), |totalDx| >= 75px, |totalDx| > 1.8 * |totalDy|, duration < 450ms
+          if (isHorizontalCandidate && Math.abs(totalDx) >= 75 && Math.abs(totalDx) > 1.8 * Math.abs(totalDy) && duration < 450) {
             if (totalDx < 0) {
               // Swipe Left -> Next Chapter (Right arrow)
               sendFrame({ t: 'k', k: 'right' });
               safeVibrate([20, 40, 20]);
+              showChapterFlash('>');
             } else {
               // Swipe Right -> Prev Chapter (Left arrow)
               sendFrame({ t: 'k', k: 'left' });
               safeVibrate([35]);
+              showChapterFlash('<');
             }
             lastTapTime = 0;
           } else if (duration < 280 && totalDist < 12) {
@@ -1344,20 +1440,24 @@
 
       // --- Settings Modal ---
       function openSettings() {
+        document.body.classList.add('settings-open');
         settingsModal.classList.add('open');
+      }
+
+      function closeSettings() {
+        document.body.classList.remove('settings-open');
+        settingsModal.classList.remove('open');
       }
 
       if (btnSettingsTop) {
         btnSettingsTop.addEventListener('click', openSettings);
       }
 
-      btnCloseSettings.addEventListener('click', () => {
-        settingsModal.classList.remove('open');
-      });
+      btnCloseSettings.addEventListener('click', closeSettings);
 
       settingsModal.addEventListener('click', (e) => {
         if (e.target === settingsModal) {
-          settingsModal.classList.remove('open');
+          closeSettings();
         }
       });
 
@@ -1367,6 +1467,14 @@
         saveSettings();
       });
 
+      if (trackpadSensitivitySlider) {
+        trackpadSensitivitySlider.addEventListener('input', (e) => {
+          settings.trackpadSensitivity = parseFloat(e.target.value);
+          trackpadSensitivityValue.textContent = settings.trackpadSensitivity.toFixed(1) + 'x';
+          saveSettings();
+        });
+      }
+
       naturalToggle.addEventListener('change', (e) => {
         settings.natural = e.target.checked;
         saveSettings();
@@ -1374,7 +1482,7 @@
 
       dimToggle.addEventListener('change', (e) => {
         settings.dimScreen = e.target.checked;
-        dimOverlay.classList.toggle('active', settings.dimScreen);
+        updateDimUi();
         saveSettings();
       });
 
@@ -1383,6 +1491,14 @@
           settings.haptics = e.target.checked;
           saveSettings();
         });
+      }
+
+      // Restore UI brightness briefly on interaction during Stealth Dim mode
+      if (topBarLeft) {
+        topBarLeft.addEventListener('pointerdown', wakeDimUi);
+      }
+      if (controlStrip) {
+        controlStrip.addEventListener('pointerdown', wakeDimUi);
       }
 
       // --- Startup ---

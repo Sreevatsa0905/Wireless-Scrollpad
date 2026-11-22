@@ -1,0 +1,329 @@
+"""
+ScrollPad OS-aware Input Controller.
+Handles smooth high-resolution scrolling, mouse tracking, clicks, and keys
+across Windows (ctypes SendInput), macOS (Quartz / pynput), and Linux (pynput).
+"""
+
+import ctypes
+from ctypes import wintypes
+import logging
+import platform
+import time
+
+logger = logging.getLogger("scrollpad.input")
+
+CURRENT_OS = platform.system()
+
+# Try importing pynput for fallbacks / cross-platform
+try:
+    from pynput.mouse import Controller as PynputMouse, Button as PynputButton
+    from pynput.keyboard import Controller as PynputKeyboard, Key as PynputKey
+    PYNPUT_AVAILABLE = True
+except ImportError:
+    PYNPUT_AVAILABLE = False
+    logger.warning("pynput not found; fallback will rely purely on OS-native APIs")
+
+# Check macOS Quartz
+QUARTZ_AVAILABLE = False
+if CURRENT_OS == "Darwin":
+    try:
+        import Quartz
+        QUARTZ_AVAILABLE = True
+    except ImportError:
+        QUARTZ_AVAILABLE = False
+
+# Win32 SendInput Structures & Constants
+if CURRENT_OS == "Windows":
+    ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+
+    class MOUSEINPUT(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    class HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [
+            ("uMsg", wintypes.DWORD),
+            ("wParamL", wintypes.WORD),
+            ("wParamH", wintypes.WORD),
+        ]
+
+    class _INPUT_UNION(ctypes.Union):
+        _fields_ = [
+            ("mi", MOUSEINPUT),
+            ("ki", KEYBDINPUT),
+            ("hi", HARDWAREINPUT),
+        ]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [
+            ("type", wintypes.DWORD),
+            ("u", _INPUT_UNION),
+        ]
+
+    INPUT_MOUSE = 0
+    INPUT_KEYBOARD = 1
+
+    MOUSEEVENTF_MOVE = 0x0001
+    MOUSEEVENTF_LEFTDOWN = 0x0002
+    MOUSEEVENTF_LEFTUP = 0x0004
+    MOUSEEVENTF_RIGHTDOWN = 0x0008
+    MOUSEEVENTF_RIGHTUP = 0x0010
+    MOUSEEVENTF_WHEEL = 0x0800
+    MOUSEEVENTF_HWHEEL = 0x1000
+
+    KEYEVENTF_KEYUP = 0x0002
+
+    VK_MAP = {
+        "left": 0x25,
+        "up": 0x26,
+        "right": 0x27,
+        "down": 0x28,
+        "space": 0x20,
+        "pageup": 0x21,
+        "pagedown": 0x22,
+        "enter": 0x0D,
+    }
+
+
+class InputController:
+    def __init__(self):
+        self.os_name = CURRENT_OS
+        self._accum_wheel_y = 0.0
+        self._accum_wheel_x = 0.0
+        self._accum_move_x = 0.0
+        self._accum_move_y = 0.0
+
+        self._pynput_mouse = PynputMouse() if PYNPUT_AVAILABLE else None
+        self._pynput_keyboard = PynputKeyboard() if PYNPUT_AVAILABLE else None
+
+        logger.info(f"Initialized InputController on {self.os_name} (Quartz={QUARTZ_AVAILABLE}, Pynput={PYNPUT_AVAILABLE})")
+
+    def scroll(self, dx: float, dy: float):
+        """
+        Smooth scrolling.
+        dy > 0: scroll up (forward wheel)
+        dy < 0: scroll down (backward wheel)
+        """
+        if self.os_name == "Windows":
+            self._scroll_windows(dx, dy)
+        elif self.os_name == "Darwin" and QUARTZ_AVAILABLE:
+            self._scroll_macos_quartz(dx, dy)
+        elif self._pynput_mouse:
+            self._scroll_pynput(dx, dy)
+        else:
+            logger.warning("No backend available for scrolling")
+
+    def move(self, dx: float, dy: float):
+        """Relative cursor movement for trackpad mode."""
+        if self.os_name == "Windows":
+            self._move_windows(dx, dy)
+        elif self._pynput_mouse:
+            self._move_pynput(dx, dy)
+
+    def click(self, button: str = "left", double: bool = False):
+        """Mouse click (left, right)."""
+        if self.os_name == "Windows":
+            self._click_windows(button, double)
+        elif self._pynput_mouse:
+            self._click_pynput(button, double)
+
+    def key(self, key_name: str):
+        """Keyboard keystroke."""
+        if self.os_name == "Windows":
+            if not self._key_windows(key_name) and self._pynput_keyboard:
+                self._key_pynput(key_name)
+        elif self._pynput_keyboard:
+            self._key_pynput(key_name)
+
+    # --- Windows Implementation ---
+    def _scroll_windows(self, dx: float, dy: float):
+        self._accum_wheel_y += dy
+        self._accum_wheel_x += dx
+
+        step_y = int(self._accum_wheel_y)
+        step_x = int(self._accum_wheel_x)
+
+        if step_y != 0:
+            self._accum_wheel_y -= step_y
+        if step_x != 0:
+            self._accum_wheel_x -= step_x
+
+        if step_y == 0 and step_x == 0:
+            return
+
+        inputs = []
+        if step_y != 0:
+            val_y = step_y & 0xFFFFFFFF
+            inp_y = INPUT(
+                type=INPUT_MOUSE,
+                u=_INPUT_UNION(
+                    mi=MOUSEINPUT(
+                        dx=0,
+                        dy=0,
+                        mouseData=val_y,
+                        dwFlags=MOUSEEVENTF_WHEEL,
+                        time=0,
+                        dwExtraInfo=0,
+                    )
+                ),
+            )
+            inputs.append(inp_y)
+
+        if step_x != 0:
+            val_x = step_x & 0xFFFFFFFF
+            inp_x = INPUT(
+                type=INPUT_MOUSE,
+                u=_INPUT_UNION(
+                    mi=MOUSEINPUT(
+                        dx=0,
+                        dy=0,
+                        mouseData=val_x,
+                        dwFlags=MOUSEEVENTF_HWHEEL,
+                        time=0,
+                        dwExtraInfo=0,
+                    )
+                ),
+            )
+            inputs.append(inp_x)
+
+        if inputs:
+            arr = (INPUT * len(inputs))(*inputs)
+            ctypes.windll.user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT))
+
+    def _move_windows(self, dx: float, dy: float):
+        self._accum_move_x += dx
+        self._accum_move_y += dy
+
+        step_x = int(self._accum_move_x)
+        step_y = int(self._accum_move_y)
+
+        if step_x != 0:
+            self._accum_move_x -= step_x
+        if step_y != 0:
+            self._accum_move_y -= step_y
+
+        if step_x == 0 and step_y == 0:
+            return
+
+        inp = INPUT(
+            type=INPUT_MOUSE,
+            u=_INPUT_UNION(
+                mi=MOUSEINPUT(
+                    dx=step_x,
+                    dy=step_y,
+                    mouseData=0,
+                    dwFlags=MOUSEEVENTF_MOVE,
+                    time=0,
+                    dwExtraInfo=0,
+                )
+            ),
+        )
+        arr = (INPUT * 1)(inp)
+        ctypes.windll.user32.SendInput(1, arr, ctypes.sizeof(INPUT))
+
+    def _click_windows(self, button: str, double: bool = False):
+        if button.lower() == "right":
+            down_f = MOUSEEVENTF_RIGHTDOWN
+            up_f = MOUSEEVENTF_RIGHTUP
+        else:
+            down_f = MOUSEEVENTF_LEFTDOWN
+            up_f = MOUSEEVENTF_LEFTUP
+
+        def make_click():
+            inp_d = INPUT(
+                type=INPUT_MOUSE,
+                u=_INPUT_UNION(mi=MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=down_f, time=0, dwExtraInfo=0)),
+            )
+            inp_u = INPUT(
+                type=INPUT_MOUSE,
+                u=_INPUT_UNION(mi=MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=up_f, time=0, dwExtraInfo=0)),
+            )
+            arr = (INPUT * 2)(inp_d, inp_u)
+            ctypes.windll.user32.SendInput(2, arr, ctypes.sizeof(INPUT))
+
+        make_click()
+        if double:
+            time.sleep(0.05)
+            make_click()
+
+    def _key_windows(self, key_name: str) -> bool:
+        vk = VK_MAP.get(key_name.lower())
+        if not vk:
+            return False
+        inp_d = INPUT(
+            type=INPUT_KEYBOARD,
+            u=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)),
+        )
+        inp_u = INPUT(
+            type=INPUT_KEYBOARD,
+            u=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)),
+        )
+        arr = (INPUT * 2)(inp_d, inp_u)
+        ctypes.windll.user32.SendInput(2, arr, ctypes.sizeof(INPUT))
+        return True
+
+    # --- macOS Quartz Implementation ---
+    def _scroll_macos_quartz(self, dx: float, dy: float):
+        # Quartz kCGScrollEventUnitPixel = 0
+        try:
+            # Note: dy in Quartz is positive for scrolling down, negative for scrolling up or vice versa depending on natural scroll
+            event = Quartz.CGEventCreateScrollWheelEvent(
+                None,
+                0,  # kCGScrollEventUnitPixel
+                2,  # wheelCount
+                int(dy),
+                int(dx),
+            )
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
+        except Exception as e:
+            logger.error(f"Quartz scroll error: {e}")
+            if self._pynput_mouse:
+                self._scroll_pynput(dx, dy)
+
+    # --- Cross-platform pynput fallbacks ---
+    def _scroll_pynput(self, dx: float, dy: float):
+        # pynput scroll takes units of notch (roughly dy / 120.0 or dy / 10.0 depending on platform)
+        # On Linux/macOS pynput: dy > 0 is up, dy < 0 is down
+        unit_y = dy / 40.0
+        unit_x = dx / 40.0
+        self._pynput_mouse.scroll(unit_x, unit_y)
+
+    def _move_pynput(self, dx: float, dy: float):
+        self._pynput_mouse.move(int(dx), int(dy))
+
+    def _click_pynput(self, button: str, double: bool = False):
+        btn = PynputButton.right if button.lower() == "right" else PynputButton.left
+        click_count = 2 if double else 1
+        self._pynput_mouse.click(btn, click_count)
+
+    def _key_pynput(self, key_name: str):
+        key_map = {
+            "left": PynputKey.left,
+            "right": PynputKey.right,
+            "up": PynputKey.up,
+            "down": PynputKey.down,
+            "space": PynputKey.space,
+            "pageup": PynputKey.page_up,
+            "pagedown": PynputKey.page_down,
+            "enter": PynputKey.enter,
+        }
+        k = key_map.get(key_name.lower())
+        if k:
+            self._pynput_keyboard.tap(k)
+        elif len(key_name) == 1:
+            self._pynput_keyboard.tap(key_name)

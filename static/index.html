@@ -1,0 +1,1171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#000000">
+  <title>ScrollPad</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    :root {
+      --bg: #000000;
+      --surface: #141416;
+      --surface-border: #242428;
+      --text-dim: #77777c;
+      --text-bright: #e5e5ea;
+      --accent: #2997ff;
+      --accent-green: #30d158;
+      --accent-red: #ff453a;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      background-color: var(--bg);
+      color: var(--text-bright);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow: hidden;
+      touch-action: none;
+      overscroll-behavior: none;
+      position: fixed;
+    }
+
+    /* Main Touch Area */
+    #touchpad {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background-color: #000000;
+      touch-action: none;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pad-hint {
+      color: #222225;
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.5px;
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+      text-align: center;
+      padding: 0 20px;
+    }
+
+    .pad-hint.hidden {
+      opacity: 0;
+    }
+
+    /* Top Left Settings Button */
+    #btn-settings-top {
+      position: absolute;
+      top: env(safe-area-inset-top, 12px);
+      left: 14px;
+      z-index: 10;
+      width: 32px;
+      height: 28px;
+      padding: 0;
+      border-radius: 12px;
+      background: rgba(20, 20, 22, 0.5);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #888890;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      touch-action: manipulation;
+    }
+
+    #btn-settings-top:active {
+      background: rgba(35, 35, 40, 0.85);
+      color: #ffffff;
+      transform: scale(0.92);
+    }
+
+    #btn-settings-top svg {
+      width: 16px;
+      height: 16px;
+      fill: currentColor;
+    }
+
+    /* Status Bar in Top Corner */
+    #status-bar {
+      position: absolute;
+      top: env(safe-area-inset-top, 12px);
+      right: 14px;
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 12px;
+      background: rgba(20, 20, 22, 0.5);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      pointer-events: none;
+    }
+
+    #status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: var(--accent-red);
+      transition: background-color 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    #status-dot.connected {
+      background-color: var(--accent-green);
+      box-shadow: 0 0 6px rgba(48, 209, 88, 0.6);
+    }
+
+    #status-dot.connecting {
+      background-color: #ffd60a;
+      box-shadow: 0 0 6px rgba(255, 214, 10, 0.6);
+    }
+
+    #mode-indicator {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--text-dim);
+      font-weight: 600;
+    }
+
+    /* Bottom Control Strip */
+    #control-strip {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      z-index: 20;
+      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    #control-strip.collapsed {
+      transform: translateY(calc(100% - 14px));
+    }
+
+    /* Grab Handle / Collapse Toggle */
+    #collapse-handle {
+      width: 100%;
+      height: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      background: transparent;
+    }
+
+    .handle-bar {
+      width: 36px;
+      height: 4px;
+      border-radius: 2px;
+      background-color: #2c2c30;
+      transition: background-color 0.2s, transform 0.2s;
+    }
+
+    #control-strip.collapsed .handle-bar {
+      background-color: #3a3a40;
+    }
+
+    .strip-content {
+      width: 100%;
+      background: rgba(18, 18, 20, 0.94);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border-top: 1px solid var(--surface-border);
+      padding: 8px 12px calc(env(safe-area-inset-bottom, 10px) + 8px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      touch-action: pan-x;
+    }
+
+    .strip-content::-webkit-scrollbar {
+      display: none;
+    }
+
+    /* Buttons */
+    .ctrl-btn {
+      background: #1c1c20;
+      border: 1px solid #2a2a30;
+      color: #9999a0;
+      border-radius: 10px;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+      touch-action: manipulation;
+      flex-shrink: 0;
+    }
+
+    .ctrl-btn:active {
+      transform: scale(0.94);
+      background: #2a2a32;
+      color: #ffffff;
+    }
+
+    .ctrl-btn.icon-only {
+      width: 38px;
+      flex-shrink: 0;
+    }
+
+    .ctrl-btn svg {
+      width: 18px;
+      height: 18px;
+      fill: currentColor;
+    }
+
+    /* Group: Chapter Navigation */
+    .btn-group {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      flex-shrink: 0;
+    }
+
+    /* Group: Auto Scroll */
+    .autoscroll-box {
+      display: flex;
+      align-items: center;
+      background: #18181c;
+      border: 1px solid #282830;
+      border-radius: 10px;
+      height: 40px;
+      padding: 0 4px;
+      gap: 3px;
+      flex-shrink: 0;
+    }
+
+    .autoscroll-btn {
+      background: transparent;
+      border: none;
+      color: #9999a0;
+      height: 34px;
+      padding: 0 8px;
+      border-radius: 6px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+
+    .autoscroll-btn:active {
+      background: #26262e;
+    }
+
+    .autoscroll-btn.active {
+      color: var(--accent-green);
+      background: rgba(48, 209, 88, 0.15);
+    }
+
+    .speed-btn {
+      width: 26px;
+      height: 32px;
+      background: transparent;
+      border: none;
+      color: #777780;
+      font-size: 16px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 6px;
+    }
+
+    .speed-btn:active {
+      background: #2a2a32;
+      color: #ffffff;
+    }
+
+    .speed-label {
+      font-size: 11px;
+      color: #888890;
+      min-width: 20px;
+      text-align: center;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Mode Pill Toggle */
+    .mode-btn {
+      padding: 0 12px;
+      font-size: 12px;
+      letter-spacing: 0.4px;
+    }
+
+    .mode-btn.trackpad {
+      background: #202b38;
+      border-color: #284462;
+      color: var(--accent);
+    }
+
+    /* Settings Popover Modal */
+    #settings-modal {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: rgba(0, 0, 0, 0.7);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      z-index: 100;
+      display: flex;
+      align-items: flex-end;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    #settings-modal.open {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .modal-sheet {
+      width: 100%;
+      background: #161618;
+      border-top: 1px solid var(--surface-border);
+      border-radius: 20px 20px 0 0;
+      padding: 20px 20px calc(env(safe-area-inset-bottom, 15px) + 20px);
+      transform: translateY(100%);
+      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
+    }
+
+    #settings-modal.open .modal-sheet {
+      transform: translateY(0);
+    }
+
+    .sheet-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+    }
+
+    .sheet-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .close-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      background: #242428;
+      border: none;
+      color: #8e8e93;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 0;
+      border-bottom: 1px solid #222226;
+    }
+
+    .setting-label {
+      font-size: 14px;
+      font-weight: 500;
+      color: #d1d1d6;
+    }
+
+    .setting-desc {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 2px;
+    }
+
+    /* Slider */
+    .slider-box {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: 50%;
+    }
+
+    .range-input {
+      -webkit-appearance: none;
+      width: 100%;
+      height: 6px;
+      border-radius: 3px;
+      background: #2a2a30;
+      outline: none;
+    }
+
+    .range-input::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: var(--accent);
+      cursor: pointer;
+    }
+
+    .slider-val {
+      font-size: 13px;
+      font-weight: 600;
+      color: #ffffff;
+      min-width: 36px;
+      text-align: right;
+    }
+
+    /* Switch */
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 48px;
+      height: 28px;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .switch-slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background-color: #2c2c32;
+      transition: .3s;
+      border-radius: 28px;
+    }
+
+    .switch-slider:before {
+      position: absolute;
+      content: "";
+      height: 22px;
+      width: 22px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      transition: .3s;
+      border-radius: 50%;
+    }
+
+    input:checked + .switch-slider {
+      background-color: var(--accent-green);
+    }
+
+    input:checked + .switch-slider:before {
+      transform: translateX(20px);
+    }
+
+    /* Dim Screen Overlay */
+    #dim-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      background-color: rgba(0, 0, 0, 0.78);
+      pointer-events: none;
+      z-index: 5;
+      display: none;
+    }
+
+    #dim-overlay.active {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <!-- Ultra-Dim Overlay for Night Reading -->
+  <div id="dim-overlay"></div>
+
+  <!-- Touch surface -->
+  <div id="touchpad">
+    <div id="pad-hint" class="pad-hint">
+      Swipe anywhere with one finger to scroll<br>
+      <span style="font-size: 11px; color: #3a3a40;">Inertia physics enabled • Zero latency</span>
+    </div>
+  </div>
+
+  <!-- Settings Button in Top-Left -->
+  <button id="btn-settings-top" title="Settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>
+  </button>
+
+  <!-- Status Indicator in Top-Right -->
+  <div id="status-bar">
+    <span id="mode-indicator">SCROLL</span>
+    <div id="status-dot"></div>
+  </div>
+
+  <!-- Bottom Control Strip -->
+  <div id="control-strip">
+    <div id="collapse-handle" title="Toggle control strip">
+      <div class="handle-bar"></div>
+    </div>
+    <div class="strip-content">
+      <!-- Chapter Keys -->
+      <div class="btn-group">
+        <button id="btn-prev" class="ctrl-btn icon-only" title="Previous Chapter / Page (Left Arrow)">
+          <svg viewBox="0 0 24 24"><path d="M15.41 7.41L14 6l-6 6 6 6 1.41-1.41L10.83 12z"/></svg>
+        </button>
+        <button id="btn-next" class="ctrl-btn icon-only" title="Next Chapter / Page (Right Arrow)">
+          <svg viewBox="0 0 24 24"><path d="M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"/></svg>
+        </button>
+      </div>
+
+      <!-- Auto Scroll Controls -->
+      <div class="autoscroll-box">
+        <button id="btn-autoscroll" class="autoscroll-btn" title="Toggle Continuous Auto-Scroll">
+          <svg viewBox="0 0 24 24" style="width: 16px; height: 16px;"><path id="auto-icon" d="M8 5v14l11-7z"/></svg>
+          <span>Auto</span>
+        </button>
+        <button id="btn-speed-down" class="speed-btn" title="Decrease speed">-</button>
+        <span id="speed-display" class="speed-label">2x</span>
+        <button id="btn-speed-up" class="speed-btn" title="Increase speed">+</button>
+      </div>
+
+      <!-- Mode Toggle -->
+      <div class="btn-group">
+        <button id="btn-mode" class="ctrl-btn mode-btn" title="Toggle Scroll / Trackpad Mode">Scroll</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Popover Modal -->
+  <div id="settings-modal">
+    <div class="modal-sheet">
+      <div class="sheet-header">
+        <h3 class="sheet-title">ScrollPad Settings</h3>
+        <button id="btn-close-settings" class="close-btn">✕</button>
+      </div>
+
+      <!-- Sensitivity -->
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Scroll Sensitivity</div>
+          <div class="setting-desc">Speed of single-finger movement</div>
+        </div>
+        <div class="slider-box">
+          <input type="range" id="sensitivity-slider" class="range-input" min="0.5" max="4.0" step="0.1" value="1.2">
+          <span id="sensitivity-value" class="slider-val">1.2x</span>
+        </div>
+      </div>
+
+      <!-- Natural Scrolling -->
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Natural Scrolling</div>
+          <div class="setting-desc">Swipe up pushes page up (touchscreen style)</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="natural-toggle" checked>
+          <span class="switch-slider"></span>
+        </label>
+      </div>
+
+      <!-- Dim Screen -->
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">Dim Screen Overlay</div>
+          <div class="setting-desc">Ultra-dim mode for reading in total darkness</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="dim-toggle">
+          <span class="switch-slider"></span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // --- Configuration & State ---
+      const STORAGE_KEY = 'scrollpad_settings';
+      const settings = {
+        sensitivity: 1.2,
+        natural: true,
+        dimScreen: false,
+        autoSpeed: 2, // 1 to 5
+      };
+
+      let mode = 'scroll'; // 'scroll' or 'trackpad'
+      let isAutoScrolling = false;
+      let autoScrollIntervalId = null;
+
+      // Inertia Physics State
+      let inertiaAnimId = null;
+      let releaseVelocity = 0;
+      let lastFrameTime = 0;
+      const FRICTION = 0.94; // Exponential decay per frame
+
+      // Touch Tracking
+      let activeTouches = {};
+      let touchVelocitySamples = [];
+      let pendingDeltaX = 0;
+      let pendingDeltaY = 0;
+      let rafScheduled = false;
+
+      // Trackpad Gesture State
+      let touchStartTime = 0;
+      let touchStartPos = { x: 0, y: 0 };
+      let hasMovedSignificantly = false;
+      let touchCountAtStart = 0;
+
+      // WebSocket Connection
+      let ws = null;
+      let reconnectAttempts = 0;
+      let reconnectTimer = null;
+      let pingIntervalId = null;
+
+      // DOM Elements
+      const touchpad = document.getElementById('touchpad');
+      const padHint = document.getElementById('pad-hint');
+      const statusDot = document.getElementById('status-dot');
+      const modeIndicator = document.getElementById('mode-indicator');
+      const controlStrip = document.getElementById('control-strip');
+      const collapseHandle = document.getElementById('collapse-handle');
+
+      const btnPrev = document.getElementById('btn-prev');
+      const btnNext = document.getElementById('btn-next');
+      const btnAuto = document.getElementById('btn-autoscroll');
+      const autoIcon = document.getElementById('auto-icon');
+      const btnSpeedDown = document.getElementById('btn-speed-down');
+      const btnSpeedUp = document.getElementById('btn-speed-up');
+      const speedDisplay = document.getElementById('speed-display');
+
+      const btnMode = document.getElementById('btn-mode');
+      const btnSettingsTop = document.getElementById('btn-settings-top');
+      const settingsModal = document.getElementById('settings-modal');
+      const btnCloseSettings = document.getElementById('btn-close-settings');
+
+      const sensitivitySlider = document.getElementById('sensitivity-slider');
+      const sensitivityValue = document.getElementById('sensitivity-value');
+      const naturalToggle = document.getElementById('natural-toggle');
+      const dimToggle = document.getElementById('dim-toggle');
+      const dimOverlay = document.getElementById('dim-overlay');
+
+      // --- Settings Persistence ---
+      function loadSettings() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (raw) {
+            Object.assign(settings, JSON.parse(raw));
+          }
+        } catch (e) {
+          console.warn('Failed to load settings from localStorage', e);
+        }
+
+        sensitivitySlider.value = settings.sensitivity;
+        sensitivityValue.textContent = settings.sensitivity.toFixed(1) + 'x';
+        naturalToggle.checked = settings.natural;
+        dimToggle.checked = settings.dimScreen;
+        dimOverlay.classList.toggle('active', settings.dimScreen);
+        speedDisplay.textContent = settings.autoSpeed + 'x';
+      }
+
+      function saveSettings() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+        } catch (e) {
+          console.warn('Failed to save settings', e);
+        }
+      }
+
+      // --- Screen Wake Lock ---
+      let wakeLock = null;
+      async function requestWakeLock() {
+        if ('wakeLock' in navigator) {
+          try {
+            wakeLock = await navigator.wakeLock.request('screen');
+            wakeLock.addEventListener('release', () => { wakeLock = null; });
+          } catch (err) {
+            // Wake Lock can fail over non-HTTPS LAN or low-battery; silent fallback
+          }
+        }
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          requestWakeLock();
+          if (!ws || ws.readyState > WebSocket.OPEN) {
+            connectWebSocket();
+          }
+        }
+      });
+
+      // --- WebSocket Communications ---
+      function getWsUrl() {
+        const loc = window.location;
+        const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+        return `${proto}//${loc.host}/ws`;
+      }
+
+      function connectWebSocket() {
+        if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+          return;
+        }
+
+        statusDot.className = 'connecting';
+
+        try {
+          ws = new WebSocket(getWsUrl());
+        } catch (e) {
+          scheduleReconnect();
+          return;
+        }
+
+        ws.onopen = function () {
+          statusDot.className = 'connected';
+          reconnectAttempts = 0;
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+
+          if (!pingIntervalId) {
+            pingIntervalId = setInterval(() => {
+              if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send('{"t":"p"}');
+              }
+            }, 10000);
+          }
+        };
+
+        ws.onclose = function () {
+          statusDot.className = '';
+          scheduleReconnect();
+        };
+
+        ws.onerror = function () {
+          statusDot.className = '';
+          try { ws.close(); } catch (_) {}
+        };
+      }
+
+      function scheduleReconnect() {
+        if (reconnectTimer) return;
+        const delay = Math.min(1000 * Math.pow(1.5, reconnectAttempts), 5000);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          reconnectAttempts++;
+          connectWebSocket();
+        }, delay);
+      }
+
+      function sendFrame(payload) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(payload));
+        }
+      }
+
+      // --- Batch RAF Transmitter ---
+      function flushDeltas() {
+        rafScheduled = false;
+        if (pendingDeltaX !== 0 || pendingDeltaY !== 0) {
+          if (mode === 'scroll') {
+            // Scroll frame: {"t":"s","dy":...,"dx":...}
+            // Base scale calibration ~1.8 units per touch pixel
+            const scale = settings.sensitivity * 1.8;
+            const sign = settings.natural ? 1 : -1;
+            const dy = Math.round(pendingDeltaY * scale * sign);
+            const dx = Math.round(pendingDeltaX * scale * sign);
+            if (dy !== 0 || dx !== 0) {
+              sendFrame({ t: 's', dy: dy, dx: dx });
+            }
+          } else {
+            // Trackpad move frame: {"t":"m","dx":...,"dy":...}
+            const trackpadScale = settings.sensitivity * 1.25;
+            const dx = Math.round(pendingDeltaX * trackpadScale);
+            const dy = Math.round(pendingDeltaY * trackpadScale);
+            if (dx !== 0 || dy !== 0) {
+              sendFrame({ t: 'm', dx: dx, dy: dy });
+            }
+          }
+          pendingDeltaX = 0;
+          pendingDeltaY = 0;
+        }
+      }
+
+      function queueDelta(dx, dy) {
+        pendingDeltaX += dx;
+        pendingDeltaY += dy;
+        if (!rafScheduled) {
+          rafScheduled = true;
+          requestAnimationFrame(flushDeltas);
+        }
+      }
+
+      // --- Inertia Decay Loop (Scroll Mode) ---
+      function stopInertia() {
+        if (inertiaAnimId) {
+          cancelAnimationFrame(inertiaAnimId);
+          inertiaAnimId = null;
+        }
+        releaseVelocity = 0;
+      }
+
+      function startInertia(initialVelocity) {
+        stopInertia();
+        if (Math.abs(initialVelocity) < 0.15) return;
+
+        releaseVelocity = initialVelocity;
+        lastFrameTime = performance.now();
+
+        function inertiaStep(now) {
+          const dt = Math.min(now - lastFrameTime, 32); // cap frame step to 32ms
+          lastFrameTime = now;
+
+          if (dt > 0) {
+            const dy = releaseVelocity * dt;
+            queueDelta(0, dy);
+
+            // Friction decay
+            releaseVelocity *= Math.pow(FRICTION, dt / 16.67);
+
+            if (Math.abs(releaseVelocity) > 0.015) {
+              inertiaAnimId = requestAnimationFrame(inertiaStep);
+            } else {
+              stopInertia();
+            }
+          } else {
+            inertiaAnimId = requestAnimationFrame(inertiaStep);
+          }
+        }
+
+        inertiaAnimId = requestAnimationFrame(inertiaStep);
+      }
+
+      // --- Auto-Scroll Engine ---
+      function stopAutoScroll() {
+        if (autoScrollIntervalId) {
+          clearInterval(autoScrollIntervalId);
+          autoScrollIntervalId = null;
+        }
+        isAutoScrolling = false;
+        btnAuto.classList.remove('active');
+        autoIcon.setAttribute('d', 'M8 5v14l11-7z'); // Play icon
+      }
+
+      function startAutoScroll() {
+        stopInertia();
+        isAutoScrolling = true;
+        btnAuto.classList.add('active');
+        autoIcon.setAttribute('d', 'M6 19h4V5H6v14zm8-14v14h4V5h-4z'); // Pause icon
+
+        // Continuous downward scroll:
+        // dy < 0 is scroll down in Windows wheel
+        const step = -1 * (settings.autoSpeed * 2.2);
+        autoScrollIntervalId = setInterval(() => {
+          sendFrame({ t: 's', dy: step, dx: 0 });
+        }, 20);
+      }
+
+      function toggleAutoScroll() {
+        if (isAutoScrolling) {
+          stopAutoScroll();
+        } else {
+          startAutoScroll();
+        }
+      }
+
+      // --- Touch Event Handlers ---
+      touchpad.addEventListener('touchstart', function (e) {
+        // Any touch cancels auto-scroll and inertia immediately
+        if (isAutoScrolling) {
+          stopAutoScroll();
+        }
+        stopInertia();
+
+        const touches = e.touches;
+        touchCountAtStart = touches.length;
+
+        if (touches.length === 1) {
+          const t = touches[0];
+          activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: performance.now() };
+          touchStartTime = performance.now();
+          touchStartPos = { x: t.clientX, y: t.clientY };
+          hasMovedSignificantly = false;
+          touchVelocitySamples = [];
+        } else if (touches.length === 2 && mode === 'trackpad') {
+          // 2-finger trackpad gesture setup
+          activeTouches = {};
+          for (let i = 0; i < touches.length; i++) {
+            const t = touches[i];
+            activeTouches[t.identifier] = { x: t.clientX, y: t.clientY };
+          }
+          touchStartTime = performance.now();
+          hasMovedSignificantly = false;
+        }
+
+        // Hide hint after first interaction
+        if (!padHint.classList.contains('hidden')) {
+          padHint.classList.add('hidden');
+        }
+      }, { passive: false });
+
+      touchpad.addEventListener('touchmove', function (e) {
+        e.preventDefault(); // Block pull-to-refresh & browser bounce
+
+        const now = performance.now();
+        const touches = e.touches;
+
+        if (mode === 'scroll') {
+          // --- SCROLL MODE (Single finger scroll with inertia) ---
+          if (touches.length >= 1) {
+            const t = touches[0];
+            const prev = activeTouches[t.identifier];
+            if (prev) {
+              const dx = t.clientX - prev.x;
+              const dy = t.clientY - prev.y;
+              const dt = Math.max(now - prev.time, 1);
+
+              queueDelta(dx, dy);
+
+              // Maintain rolling window for release velocity (last 5 samples)
+              touchVelocitySamples.push({ dy: dy, dt: dt, v: dy / dt });
+              if (touchVelocitySamples.length > 5) {
+                touchVelocitySamples.shift();
+              }
+
+              activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
+            }
+          }
+        } else {
+          // --- TRACKPAD MODE ---
+          if (touches.length === 1) {
+            // 1-finger move cursor
+            const t = touches[0];
+            const prev = activeTouches[t.identifier];
+            if (prev) {
+              const dx = t.clientX - prev.x;
+              const dy = t.clientY - prev.y;
+              const dist = Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y);
+              if (dist > 8) hasMovedSignificantly = true;
+
+              queueDelta(dx, dy);
+              activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
+            }
+          } else if (touches.length === 2) {
+            // 2-finger scroll
+            const t0 = touches[0];
+            const t1 = touches[1];
+            const prev0 = activeTouches[t0.identifier];
+            const prev1 = activeTouches[t1.identifier];
+
+            if (prev0 && prev1) {
+              const dy0 = t0.clientY - prev0.y;
+              const dy1 = t1.clientY - prev1.y;
+              const avgDy = (dy0 + dy1) / 2;
+              if (Math.abs(avgDy) > 2) hasMovedSignificantly = true;
+
+              const scale = settings.sensitivity * 1.6;
+              const sign = settings.natural ? 1 : -1;
+              const scrollY = Math.round(avgDy * scale * sign);
+              if (scrollY !== 0) {
+                sendFrame({ t: 's', dy: scrollY, dx: 0 });
+              }
+
+              activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
+              activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
+            }
+          }
+        }
+      }, { passive: false });
+
+      touchpad.addEventListener('touchend', function (e) {
+        const now = performance.now();
+        const duration = now - touchStartTime;
+
+        if (mode === 'scroll') {
+          // Calculate release velocity for inertia
+          if (touchVelocitySamples.length > 0) {
+            // Weighted average favoring recent samples
+            let totalWeight = 0;
+            let weightedV = 0;
+            for (let i = 0; i < touchVelocitySamples.length; i++) {
+              const weight = i + 1;
+              weightedV += touchVelocitySamples[i].v * weight;
+              totalWeight += weight;
+            }
+            const avgVelocity = weightedV / totalWeight;
+
+            // If user stopped finger before lifting, velocity is near 0
+            const lastSample = touchVelocitySamples[touchVelocitySamples.length - 1];
+            if (now - activeTouches[Object.keys(activeTouches)[0]]?.time < 80) {
+              startInertia(avgVelocity);
+            }
+          }
+        } else {
+          // TRACKPAD MODE CLICK DETECTION:
+          // 1-finger tap without significant move (< 250ms, < 8px) -> Left Click
+          if (touchCountAtStart === 1 && !hasMovedSignificantly && duration < 250) {
+            sendFrame({ t: 'c', b: 'left', d: false });
+            if (navigator.vibrate) navigator.vibrate(20);
+          }
+          // 2-finger tap (< 300ms, not dragged) -> Right Click
+          else if (touchCountAtStart === 2 && !hasMovedSignificantly && duration < 300) {
+            sendFrame({ t: 'c', b: 'right', d: false });
+            if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
+          }
+        }
+
+        activeTouches = {};
+        touchVelocitySamples = [];
+      }, { passive: false });
+
+      touchpad.addEventListener('touchcancel', function () {
+        stopInertia();
+        activeTouches = {};
+        touchVelocitySamples = [];
+      });
+
+      // --- Chapter Keys ---
+      btnPrev.addEventListener('click', () => {
+        sendFrame({ t: 'k', k: 'left' });
+        if (navigator.vibrate) navigator.vibrate(25);
+      });
+
+      btnNext.addEventListener('click', () => {
+        sendFrame({ t: 'k', k: 'right' });
+        if (navigator.vibrate) navigator.vibrate(25);
+      });
+
+      // --- Auto-Scroll UI ---
+      btnAuto.addEventListener('click', toggleAutoScroll);
+
+      btnSpeedDown.addEventListener('click', () => {
+        if (settings.autoSpeed > 1) {
+          settings.autoSpeed--;
+          speedDisplay.textContent = settings.autoSpeed + 'x';
+          saveSettings();
+          if (isAutoScrolling) {
+            stopAutoScroll();
+            startAutoScroll();
+          }
+        }
+      });
+
+      btnSpeedUp.addEventListener('click', () => {
+        if (settings.autoSpeed < 5) {
+          settings.autoSpeed++;
+          speedDisplay.textContent = settings.autoSpeed + 'x';
+          saveSettings();
+          if (isAutoScrolling) {
+            stopAutoScroll();
+            startAutoScroll();
+          }
+        }
+      });
+
+      // --- Mode Toggle ---
+      btnMode.addEventListener('click', () => {
+        if (mode === 'scroll') {
+          mode = 'trackpad';
+          btnMode.textContent = 'Trackpad';
+          btnMode.classList.add('trackpad');
+          modeIndicator.textContent = 'TRACKPAD';
+          padHint.innerHTML = '1-finger move cursor & tap to click<br><span style="font-size:11px; color:#3a3a40;">2-finger tap right-click • 2-finger scroll</span>';
+          padHint.classList.remove('hidden');
+        } else {
+          mode = 'scroll';
+          btnMode.textContent = 'Scroll';
+          btnMode.classList.remove('trackpad');
+          modeIndicator.textContent = 'SCROLL';
+          padHint.innerHTML = 'Swipe anywhere with one finger to scroll<br><span style="font-size:11px; color:#3a3a40;">Inertia physics enabled • Zero latency</span>';
+          padHint.classList.remove('hidden');
+        }
+      });
+
+      // --- Bottom Strip Collapse ---
+      collapseHandle.addEventListener('click', () => {
+        controlStrip.classList.toggle('collapsed');
+      });
+
+      // --- Settings Modal ---
+      function openSettings() {
+        settingsModal.classList.add('open');
+      }
+
+      if (btnSettingsTop) {
+        btnSettingsTop.addEventListener('click', openSettings);
+      }
+
+      btnCloseSettings.addEventListener('click', () => {
+        settingsModal.classList.remove('open');
+      });
+
+      settingsModal.addEventListener('click', (e) => {
+        if (e.target === settingsModal) {
+          settingsModal.classList.remove('open');
+        }
+      });
+
+      sensitivitySlider.addEventListener('input', (e) => {
+        settings.sensitivity = parseFloat(e.target.value);
+        sensitivityValue.textContent = settings.sensitivity.toFixed(1) + 'x';
+        saveSettings();
+      });
+
+      naturalToggle.addEventListener('change', (e) => {
+        settings.natural = e.target.checked;
+        saveSettings();
+      });
+
+      dimToggle.addEventListener('change', (e) => {
+        settings.dimScreen = e.target.checked;
+        dimOverlay.classList.toggle('active', settings.dimScreen);
+        saveSettings();
+      });
+
+      // --- Startup ---
+      loadSettings();
+      connectWebSocket();
+      requestWakeLock();
+
+    })();
+  </script>
+</body>
+</html>

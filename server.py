@@ -149,15 +149,20 @@ async def get_info():
 async def websocket_endpoint(websocket: WebSocket):
     """
     WebSocket endpoint receiving lightweight input frames:
-      - Scroll: {"t": "s", "dy": -18, "dx": 0}
-      - Move:   {"t": "m", "dx": 4, "dy": -2}
-      - Click:  {"t": "c", "b": "left", "d": false}
-      - Key:    {"t": "k", "k": "left"}
-      - Ping:   {"t": "p"}
+      - Scroll:     {"t": "s", "dy": -18, "dx": 0}
+      - Move:       {"t": "m", "dx": 4, "dy": -2}
+      - Click:      {"t": "c", "b": "left", "d": false}
+      - Mouse Down: {"t": "md", "b": "left"}
+      - Mouse Up:   {"t": "mu", "b": "left"}
+      - Zoom:       {"t": "z", "d": 1 | -1}
+      - Key:        {"t": "k", "k": "left"}
+      - Ping:       {"t": "p"}
     """
     await websocket.accept()
     client_host = websocket.client.host if websocket.client else "unknown"
     logger.info(f"Phone connected via WebSocket from {client_host}")
+
+    mouse_button_held = False
 
     try:
         while True:
@@ -192,7 +197,26 @@ async def websocket_endpoint(websocket: WebSocket):
                 double = bool(data.get("d", False))
                 input_controller.click(button=button, double=double)
 
-            # 4. Keystroke
+            # 4. Mouse down (press & hold)
+            elif msg_type == "md":
+                button = str(data.get("b", "left"))
+                input_controller.mouse_down(button=button)
+                if button == "left":
+                    mouse_button_held = True
+
+            # 5. Mouse up (release)
+            elif msg_type == "mu":
+                button = str(data.get("b", "left"))
+                input_controller.mouse_up(button=button)
+                if button == "left":
+                    mouse_button_held = False
+
+            # 6. Zoom (Ctrl + Wheel)
+            elif msg_type == "z":
+                direction = int(data.get("d", 1))
+                input_controller.zoom(direction=direction)
+
+            # 7. Keystroke
             elif msg_type == "k":
                 key_name = str(data.get("k", ""))
                 if key_name:
@@ -200,7 +224,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     await asyncio.sleep(0.035)
                     input_controller.key_up(key_name)
 
-            # 5. Heartbeat ping
+            # 8. Heartbeat ping
             elif msg_type == "p":
                 await websocket.send_text('{"t":"pong"}')
 
@@ -208,6 +232,10 @@ async def websocket_endpoint(websocket: WebSocket):
         logger.info(f"Phone disconnected ({client_host})")
     except Exception as e:
         logger.error(f"WebSocket error ({client_host}): {e}")
+    finally:
+        if mouse_button_held:
+            input_controller.mouse_up("left")
+            mouse_button_held = False
 
 
 def main():

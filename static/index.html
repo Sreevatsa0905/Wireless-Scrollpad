@@ -535,29 +535,6 @@
       opacity: 1;
       transform: translate(-50%, -50%) scale(1.05);
     }
-
-    /* Stealth Dim UI Mode (kills all glare in pitch-black rooms) */
-    body.stealth-dim #top-bar-left,
-    body.stealth-dim #status-bar,
-    body.stealth-dim #control-strip {
-      opacity: 0.06;
-      transition: opacity 0.35s ease;
-    }
-
-    /* Momentary wake on interaction when dimmed */
-    body.stealth-dim.ui-awake #top-bar-left,
-    body.stealth-dim.ui-awake #status-bar,
-    body.stealth-dim.ui-awake #control-strip {
-      opacity: 0.5;
-      transition: opacity 0.2s ease;
-    }
-
-    /* While Settings Modal is open, never dim the UI */
-    body.settings-open #top-bar-left,
-    body.settings-open #status-bar,
-    body.settings-open #control-strip {
-      opacity: 1 !important;
-    }
   </style>
 </head>
 <body>
@@ -649,8 +626,8 @@
           <div class="setting-desc">Cursor speed in trackpad mode</div>
         </div>
         <div class="slider-box">
-          <input type="range" id="trackpad-sensitivity-slider" class="range-input" min="0.5" max="3.0" step="0.1" value="1.2">
-          <span id="trackpad-sensitivity-value" class="slider-val">1.2x</span>
+          <input type="range" id="trackpad-sensitivity-slider" class="range-input" min="0.3" max="2.5" step="0.1" value="1.0">
+          <span id="trackpad-sensitivity-value" class="slider-val">1.0x</span>
         </div>
       </div>
 
@@ -662,18 +639,6 @@
         </div>
         <label class="switch">
           <input type="checkbox" id="natural-toggle" checked>
-          <span class="switch-slider"></span>
-        </label>
-      </div>
-
-      <!-- Dim Screen -->
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">Dim Screen Overlay</div>
-          <div class="setting-desc">Ultra-dim mode for reading in total darkness</div>
-        </div>
-        <label class="switch">
-          <input type="checkbox" id="dim-toggle">
           <span class="switch-slider"></span>
         </label>
       </div>
@@ -700,9 +665,8 @@
       const STORAGE_KEY = 'scrollpad_settings';
       const settings = {
         sensitivity: 1.2,
-        trackpadSensitivity: 1.2,
+        trackpadSensitivity: 1.0,
         natural: true,
-        dimScreen: false,
         haptics: true,
         autoSpeed: 2, // 1 to 5
       };
@@ -730,7 +694,7 @@
       const EMA_ALPHA = 0.72;
       let smoothedV = 0;
 
-      // Gesture State Machine
+      // Gesture State Machine (Scroll Mode)
       let touchStartX = 0;
       let touchStartY = 0;
       let touchStartTime = 0;
@@ -739,12 +703,19 @@
       let axisLock = 'none'; // 'none', 'vertical', 'horizontal', 'locked_double_tap'
       let isHorizontalCandidate = false;
 
-      // Blind Mode Switching (Double-tap & Long-press)
+      // Trackpad Mode State Machine (Tap, Drag, Hold-to-Exit, Pinch)
       let lastTapTime = 0;
       let lastTapPos = { x: 0, y: 0 };
-      let longPressTimer = null;
-      let longPressTriggered = false;
+      let pendingTapTimer = null;
+      let isDragging = false;
+      let holdToExitTimer = null;
+      let holdToExitTriggered = false;
       let hasMovedPastThreshold = false;
+      let twoFingerActive = false;
+      let isPinching = false;
+      let pinchStartDist = 0;
+      let prevPinchDist = 0;
+      let pinchAccum = 0;
 
       // WebSocket Connection
       let ws = null;
@@ -782,7 +753,6 @@
       const trackpadSensitivitySlider = document.getElementById('trackpad-sensitivity-slider');
       const trackpadSensitivityValue = document.getElementById('trackpad-sensitivity-value');
       const naturalToggle = document.getElementById('natural-toggle');
-      const dimToggle = document.getElementById('dim-toggle');
       const hapticsToggle = document.getElementById('haptics-toggle');
 
       // --- Chapter Swipe Flash Helper ---
@@ -795,21 +765,6 @@
         flashTimeoutId = setTimeout(() => {
           chapterFlash.classList.remove('flash');
         }, 250);
-      }
-
-      // --- Stealth Dim Mode Helpers ---
-      let wakeDimTimer = null;
-      function updateDimUi() {
-        document.body.classList.toggle('stealth-dim', !!settings.dimScreen);
-      }
-
-      function wakeDimUi() {
-        if (!settings.dimScreen) return;
-        document.body.classList.add('ui-awake');
-        if (wakeDimTimer) clearTimeout(wakeDimTimer);
-        wakeDimTimer = setTimeout(() => {
-          document.body.classList.remove('ui-awake');
-        }, 2000);
       }
 
       // --- Safe Haptics Helper ---
@@ -829,7 +784,7 @@
           btnMode.textContent = 'Trackpad';
           btnMode.classList.add('trackpad');
           modeIndicator.textContent = 'TRACKPAD';
-          padHint.innerHTML = '1-finger move cursor & tap to click<br><span style="font-size:11px; color:#3a3a40;">Hold 400ms to exit • 2-finger tap right-click</span>';
+          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • 2-finger right-click • Hold 750ms exit</span>';
           padHint.classList.remove('hidden');
         } else {
           btnMode.textContent = 'Scroll';
@@ -845,14 +800,16 @@
         try {
           const raw = localStorage.getItem(STORAGE_KEY);
           if (raw) {
-            Object.assign(settings, JSON.parse(raw));
+            const parsed = JSON.parse(raw);
+            delete parsed.dimScreen; // Remove deprecated dimScreen key if present
+            Object.assign(settings, parsed);
           }
         } catch (e) {
           console.warn('Failed to load settings from localStorage', e);
         }
 
         if (typeof settings.trackpadSensitivity !== 'number') {
-          settings.trackpadSensitivity = 1.2;
+          settings.trackpadSensitivity = 1.0;
         }
 
         sensitivitySlider.value = settings.sensitivity;
@@ -862,9 +819,7 @@
           trackpadSensitivityValue.textContent = settings.trackpadSensitivity.toFixed(1) + 'x';
         }
         naturalToggle.checked = settings.natural;
-        dimToggle.checked = settings.dimScreen;
         if (hapticsToggle) hapticsToggle.checked = settings.haptics;
-        updateDimUi();
         speedDisplay.textContent = settings.autoSpeed + 'x';
       }
 
@@ -1080,24 +1035,24 @@
 
         const touches = e.touches;
         touchCountAtStart = touches.length;
+        const now = performance.now();
 
-        if (touches.length === 1) {
-          const t = touches[0];
-          const now = performance.now();
-          activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
-          touchStartTime = now;
-          touchStartPos = { x: t.clientX, y: t.clientY };
-          touchStartX = t.clientX;
-          touchStartY = t.clientY;
-          axisLock = 'none';
-          isHorizontalCandidate = false;
-          hasMovedPastThreshold = false;
-          touchVelocitySamples = [];
-          emaDx = 0;
-          emaDy = 0;
-          smoothedV = 0;
+        if (mode === 'scroll') {
+          if (touches.length === 1) {
+            const t = touches[0];
+            activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
+            touchStartTime = now;
+            touchStartPos = { x: t.clientX, y: t.clientY };
+            touchStartX = t.clientX;
+            touchStartY = t.clientY;
+            axisLock = 'none';
+            isHorizontalCandidate = false;
+            hasMovedPastThreshold = false;
+            touchVelocitySamples = [];
+            emaDx = 0;
+            emaDy = 0;
+            smoothedV = 0;
 
-          if (mode === 'scroll') {
             const timeSinceLastTap = now - lastTapTime;
             const distFromLastTap = Math.hypot(t.clientX - lastTapPos.x, t.clientY - lastTapPos.y);
             if (timeSinceLastTap < 280 && distFromLastTap < 12) {
@@ -1108,28 +1063,75 @@
               axisLock = 'locked_double_tap';
               return;
             }
-          } else {
-            // Trackpad mode: 400ms stationary hold switches back to Scroll mode
-            longPressTriggered = false;
-            if (longPressTimer) clearTimeout(longPressTimer);
-            longPressTimer = setTimeout(() => {
-              longPressTriggered = true;
-              setMode('scroll');
-              safeVibrate([40]);
-            }, 400);
           }
-        } else if (touches.length === 2 && mode === 'trackpad') {
-          if (longPressTimer) {
-            clearTimeout(longPressTimer);
-            longPressTimer = null;
+        } else {
+          // --- TRACKPAD MODE ---
+          if (touches.length === 1) {
+            if (twoFingerActive) {
+              // Ignore stray 1-finger touch until both fingers have lifted
+              return;
+            }
+            const t = touches[0];
+            activeTouches = {};
+            activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
+            touchStartTime = now;
+            touchStartPos = { x: t.clientX, y: t.clientY };
+            touchStartX = t.clientX;
+            touchStartY = t.clientY;
+            hasMovedPastThreshold = false;
+            emaDx = 0;
+            emaDy = 0;
+            smoothedV = 0;
+
+            // Check if this touch is the second tap of a double-tap & hold (drag) within 180ms
+            if (pendingTapTimer !== null) {
+              clearTimeout(pendingTapTimer);
+              pendingTapTimer = null;
+              isDragging = true;
+              sendFrame({ t: 'md', b: 'left' });
+              safeVibrate([12]);
+              // Strictly disable hold-to-exit timer during dragging!
+              if (holdToExitTimer) {
+                clearTimeout(holdToExitTimer);
+                holdToExitTimer = null;
+              }
+            } else {
+              isDragging = false;
+              holdToExitTriggered = false;
+              if (holdToExitTimer) clearTimeout(holdToExitTimer);
+              holdToExitTimer = setTimeout(() => {
+                holdToExitTriggered = true;
+                setMode('scroll');
+                safeVibrate([40]);
+              }, 750);
+            }
+          } else if (touches.length === 2) {
+            twoFingerActive = true;
+            if (holdToExitTimer) {
+              clearTimeout(holdToExitTimer);
+              holdToExitTimer = null;
+            }
+            if (pendingTapTimer) {
+              clearTimeout(pendingTapTimer);
+              pendingTapTimer = null;
+            }
+            if (isDragging) {
+              sendFrame({ t: 'mu', b: 'left' });
+              isDragging = false;
+            }
+
+            const t0 = touches[0];
+            const t1 = touches[1];
+            pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+            prevPinchDist = pinchStartDist;
+            pinchAccum = 0;
+            isPinching = false;
+            hasMovedPastThreshold = false;
+            touchStartTime = now;
+            activeTouches = {};
+            activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
+            activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
           }
-          activeTouches = {};
-          for (let i = 0; i < touches.length; i++) {
-            const t = touches[i];
-            activeTouches[t.identifier] = { x: t.clientX, y: t.clientY };
-          }
-          touchStartTime = performance.now();
-          hasMovedPastThreshold = false;
         }
 
         // Hide hint after first interaction
@@ -1160,14 +1162,21 @@
               const totalDy = t.clientY - touchStartY;
               const totalDist = Math.hypot(totalDx, totalDy);
 
-              // Determine axis lock once movement exceeds 15px
-              if (axisLock === 'none' && totalDist >= 15) {
-                if (Math.abs(totalDy) >= Math.abs(totalDx)) {
-                  axisLock = 'vertical';
+              // Evaluate initial axis lock at 16px
+              if (axisLock === 'none' && totalDist >= 16) {
+                const movingLeft = totalDx < 0;
+                if (movingLeft) {
+                  // Left swipe candidate: allow locking horizontal when |dx| >= 0.9 * |dy|
+                  // and startX <= window.innerWidth - 12 (comfortable right-handed one-thumb flicking)
+                  if (Math.abs(totalDx) >= 0.9 * Math.abs(totalDy) && touchStartX <= (window.innerWidth - 12)) {
+                    axisLock = 'horizontal';
+                    isHorizontalCandidate = true;
+                  } else {
+                    axisLock = 'vertical';
+                  }
                 } else {
-                  // Horizontal swipe candidate: must start at least 32px away from viewport edges
-                  const isSafeFromEdge = touchStartX >= 32 && touchStartX <= (window.innerWidth - 32);
-                  if (isSafeFromEdge) {
+                  // Right swipe candidate: lock horizontal when |dx| > |dy| and startX >= 32
+                  if (Math.abs(totalDx) > Math.abs(totalDy) && touchStartX >= 32) {
                     axisLock = 'horizontal';
                     isHorizontalCandidate = true;
                   } else {
@@ -1192,7 +1201,8 @@
         } else {
           // --- TRACKPAD MODE ---
           if (touches.length === 1) {
-            // 1-finger move cursor
+            if (twoFingerActive) return; // Ignore stray moves until all fingers lift
+
             const t = touches[0];
             const prev = activeTouches[t.identifier];
             if (prev) {
@@ -1202,15 +1212,15 @@
               const dt = Math.max(8, Math.min(rawDt, 50)); // clamp safely between 8ms and 50ms
 
               const distFromStart = Math.hypot(t.clientX - touchStartPos.x, t.clientY - touchStartPos.y);
-              if (distFromStart > 10) {
-                if (longPressTimer) {
-                  clearTimeout(longPressTimer);
-                  longPressTimer = null;
+              if (distFromStart > 8) {
+                if (holdToExitTimer) {
+                  clearTimeout(holdToExitTimer);
+                  holdToExitTimer = null;
                 }
                 hasMovedPastThreshold = true;
               }
 
-              if (!longPressTriggered) {
+              if (!holdToExitTriggered) {
                 // 1. Jitter filter: EMA low-pass filter (alpha = 0.72)
                 emaDx = EMA_ALPHA * rawDx + (1 - EMA_ALPHA) * emaDx;
                 emaDy = EMA_ALPHA * rawDy + (1 - EMA_ALPHA) * emaDy;
@@ -1219,11 +1229,10 @@
                 const rawV = Math.hypot(rawDx, rawDy) / dt;
                 smoothedV = 0.35 * rawV + 0.65 * smoothedV;
 
-                // 3. Smooth, predictable ramp with higher baseline and gentle cap
-                const baseGain = 1.5 * settings.trackpadSensitivity;
-                const speedBonus = Math.min(smoothedV, 1.8) * 0.45;
-                const maxGain = 2.6 * settings.trackpadSensitivity;
-                const gain = Math.min(baseGain * (1 + speedBonus), maxGain);
+                // 3. Lower trackpad base speed formula:
+                // gain = Math.min(0.95 * s * (1 + Math.min(smoothedV, 1.8) * 0.65), 2.2 * s)
+                const s = settings.trackpadSensitivity;
+                const gain = Math.min(0.95 * s * (1 + Math.min(smoothedV, 1.8) * 0.65), 2.2 * s);
 
                 const scaledDx = emaDx * gain;
                 const scaledDy = emaDy * gain;
@@ -1234,17 +1243,36 @@
               activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             }
           } else if (touches.length === 2) {
-            if (longPressTimer) {
-              clearTimeout(longPressTimer);
-              longPressTimer = null;
+            if (holdToExitTimer) {
+              clearTimeout(holdToExitTimer);
+              holdToExitTimer = null;
             }
-            // 2-finger scroll
+
             const t0 = touches[0];
             const t1 = touches[1];
             const prev0 = activeTouches[t0.identifier];
             const prev1 = activeTouches[t1.identifier];
 
-            if (prev0 && prev1) {
+            const currentDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+            const deltaDist = currentDist - prevPinchDist;
+            prevPinchDist = currentDist;
+
+            // Check pinch activation once finger distance delta exceeds 18px
+            if (Math.abs(currentDist - pinchStartDist) > 18) {
+              isPinching = true;
+              hasMovedPastThreshold = true;
+            }
+
+            if (isPinching) {
+              pinchAccum += deltaDist;
+              while (Math.abs(pinchAccum) >= 35) {
+                const dir = pinchAccum > 0 ? 1 : -1;
+                sendFrame({ t: 'z', d: dir });
+                safeVibrate([10]);
+                pinchAccum -= (dir * 35);
+              }
+            } else if (prev0 && prev1) {
+              // 2-finger scroll
               const dy0 = t0.clientY - prev0.y;
               const dy1 = t1.clientY - prev1.y;
               const avgDy = (dy0 + dy1) / 2;
@@ -1256,10 +1284,10 @@
               if (scrollY !== 0) {
                 sendFrame({ t: 's', dy: scrollY, dx: 0 });
               }
-
-              activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
-              activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
             }
+
+            activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
+            activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
           }
         }
       }, { passive: false });
@@ -1281,23 +1309,34 @@
           const totalDy = endY - touchStartY;
           const totalDist = Math.hypot(totalDx, totalDy);
 
-          // Relaxed horizontal chapter swipe check:
-          // startX >= 32px (enforced in candidate lock), |totalDx| >= 75px, |totalDx| > 1.8 * |totalDy|, duration < 450ms
-          if (isHorizontalCandidate && Math.abs(totalDx) >= 75 && Math.abs(totalDx) > 1.8 * Math.abs(totalDy) && duration < 450) {
-            if (totalDx < 0) {
-              // Swipe Left -> Next Chapter (Right arrow)
-              sendFrame({ t: 'k', k: 'right' });
-              safeVibrate([20, 40, 20]);
-              showChapterFlash('>');
-            } else {
-              // Swipe Right -> Prev Chapter (Left arrow)
-              sendFrame({ t: 'k', k: 'left' });
-              safeVibrate([35]);
-              showChapterFlash('<');
-            }
+          // Right Swipe: startX >= 32, totalDx >= 75, |totalDx| > 1.8 * |totalDy|, duration < 450ms
+          const isRightSwipe = isHorizontalCandidate &&
+            touchStartX >= 32 &&
+            totalDx >= 75 &&
+            Math.abs(totalDx) > 1.8 * Math.abs(totalDy) &&
+            duration < 450;
+
+          // Left Swipe: startX <= window.innerWidth - 12, totalDx <= -50, |totalDx| > 1.25 * |totalDy|, duration < 550ms
+          const isLeftSwipe = isHorizontalCandidate &&
+            touchStartX <= (window.innerWidth - 12) &&
+            totalDx <= -50 &&
+            Math.abs(totalDx) > 1.25 * Math.abs(totalDy) &&
+            duration < 550;
+
+          if (isRightSwipe) {
+            // Swipe Right -> Next Chapter (Right arrow)
+            sendFrame({ t: 'k', k: 'right' });
+            safeVibrate([20, 40, 20]);
+            showChapterFlash('>');
+            lastTapTime = 0;
+          } else if (isLeftSwipe) {
+            // Swipe Left -> Prev Chapter (Left arrow)
+            sendFrame({ t: 'k', k: 'left' });
+            safeVibrate([35]);
+            showChapterFlash('<');
             lastTapTime = 0;
           } else if (duration < 280 && totalDist < 12) {
-            // Quick stationary tap: record for potential double-tap
+            // Quick stationary tap: record for potential double-tap into Trackpad mode
             lastTapTime = now;
             lastTapPos = { x: touchStartX, y: touchStartY };
           } else {
@@ -1320,35 +1359,88 @@
           }
         } else {
           // --- TRACKPAD MODE ---
-          if (longPressTimer) {
-            clearTimeout(longPressTimer);
-            longPressTimer = null;
+          if (holdToExitTimer) {
+            clearTimeout(holdToExitTimer);
+            holdToExitTimer = null;
           }
 
-          if (longPressTriggered) {
-            longPressTriggered = false;
-          } else if (touchCountAtStart === 1 && !hasMovedPastThreshold && duration < 220) {
-            // 1-finger quick tap (< 220ms, < 10px move) -> immediate Left Click
-            sendFrame({ t: 'c', b: 'left', d: false });
-            safeVibrate([15]);
-          } else if (touchCountAtStart === 2 && !hasMovedPastThreshold && duration < 300) {
+          // If two-finger gesture is active, wait until all fingers have lifted
+          if (twoFingerActive) {
+            if (e.touches.length === 0) {
+              twoFingerActive = false;
+              if (touchCountAtStart === 2 && !isPinching && !hasMovedPastThreshold && duration < 300) {
+                // 2-finger tap (< 300ms, not dragged) -> Right Click
+                sendFrame({ t: 'c', b: 'right', d: false });
+                safeVibrate([15, 25, 15]);
+              }
+            }
+            activeTouches = {};
+            touchVelocitySamples = [];
+            return;
+          }
+
+          if (holdToExitTriggered) {
+            holdToExitTriggered = false;
+            activeTouches = {};
+            touchVelocitySamples = [];
+            return;
+          }
+
+          if (isDragging) {
+            sendFrame({ t: 'mu', b: 'left' });
+            isDragging = false;
+            const endX = e.changedTouches[0]?.clientX || touchStartPos.x;
+            const endY = e.changedTouches[0]?.clientY || touchStartPos.y;
+            const distFromStart = Math.hypot(endX - touchStartPos.x, endY - touchStartPos.y);
+
+            // If that second touch was quick & stationary (< 200ms, < 8px), follow with second Left Click
+            if (duration < 200 && distFromStart < 8) {
+              sendFrame({ t: 'c', b: 'left', d: false });
+              safeVibrate([15]);
+            }
+            activeTouches = {};
+            touchVelocitySamples = [];
+            return;
+          }
+
+          if (touchCountAtStart === 1 && !hasMovedPastThreshold && duration < 220) {
+            // Single tap: start 180ms timer to wait for potential second tap (double-tap & hold)
+            if (pendingTapTimer) clearTimeout(pendingTapTimer);
+            pendingTapTimer = setTimeout(() => {
+              pendingTapTimer = null;
+              sendFrame({ t: 'c', b: 'left', d: false });
+              safeVibrate([15]);
+            }, 180);
+          } else if (touchCountAtStart === 2 && !isPinching && !hasMovedPastThreshold && duration < 300) {
             // 2-finger tap (< 300ms, not dragged) -> Right Click
             sendFrame({ t: 'c', b: 'right', d: false });
             safeVibrate([15, 25, 15]);
           }
-          // Note: lifting finger after dragging moves cursor and NEVER auto-clicks
         }
 
+        if (e.touches.length === 0) {
+          twoFingerActive = false;
+        }
         activeTouches = {};
         touchVelocitySamples = [];
       }, { passive: false });
 
       touchpad.addEventListener('touchcancel', function () {
-        if (longPressTimer) {
-          clearTimeout(longPressTimer);
-          longPressTimer = null;
+        if (holdToExitTimer) {
+          clearTimeout(holdToExitTimer);
+          holdToExitTimer = null;
         }
-        longPressTriggered = false;
+        if (pendingTapTimer) {
+          clearTimeout(pendingTapTimer);
+          pendingTapTimer = null;
+        }
+        if (isDragging) {
+          sendFrame({ t: 'mu', b: 'left' });
+          isDragging = false;
+        }
+        holdToExitTriggered = false;
+        twoFingerActive = false;
+        isPinching = false;
         stopInertia();
         activeTouches = {};
         touchVelocitySamples = [];
@@ -1440,12 +1532,10 @@
 
       // --- Settings Modal ---
       function openSettings() {
-        document.body.classList.add('settings-open');
         settingsModal.classList.add('open');
       }
 
       function closeSettings() {
-        document.body.classList.remove('settings-open');
         settingsModal.classList.remove('open');
       }
 
@@ -1480,25 +1570,11 @@
         saveSettings();
       });
 
-      dimToggle.addEventListener('change', (e) => {
-        settings.dimScreen = e.target.checked;
-        updateDimUi();
-        saveSettings();
-      });
-
       if (hapticsToggle) {
         hapticsToggle.addEventListener('change', (e) => {
           settings.haptics = e.target.checked;
           saveSettings();
         });
-      }
-
-      // Restore UI brightness briefly on interaction during Stealth Dim mode
-      if (topBarLeft) {
-        topBarLeft.addEventListener('pointerdown', wakeDimUi);
-      }
-      if (controlStrip) {
-        controlStrip.addEventListener('pointerdown', wakeDimUi);
       }
 
       // --- Startup ---

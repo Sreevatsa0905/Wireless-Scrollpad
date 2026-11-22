@@ -89,6 +89,8 @@ if CURRENT_OS == "Windows":
     KEYEVENTF_EXTENDEDKEY = 0x0001
     KEYEVENTF_KEYUP = 0x0002
 
+    VK_CONTROL = 0x11
+
     EXTENDED_KEYS = {
         "left",
         "right",
@@ -157,6 +159,34 @@ class InputController:
             self._click_windows(button, double)
         elif self._pynput_mouse:
             self._click_pynput(button, double)
+
+    def mouse_down(self, button: str = "left"):
+        """Presses mouse button down without releasing."""
+        if self.os_name == "Windows":
+            self._mouse_down_windows(button)
+        elif self._pynput_mouse:
+            btn = PynputButton.right if button.lower() == "right" else PynputButton.left
+            self._pynput_mouse.press(btn)
+
+    def mouse_up(self, button: str = "left"):
+        """Releases pressed mouse button."""
+        if self.os_name == "Windows":
+            self._mouse_up_windows(button)
+        elif self._pynput_mouse:
+            btn = PynputButton.right if button.lower() == "right" else PynputButton.left
+            self._pynput_mouse.release(btn)
+
+    def zoom(self, direction: int):
+        """
+        Pinch-to-zoom simulation using Ctrl + MouseWheel.
+        direction: +1 for zoom in, -1 for zoom out
+        """
+        if self.os_name == "Windows":
+            self._zoom_windows(direction)
+        elif self._pynput_mouse and self._pynput_keyboard:
+            self._zoom_pynput(direction)
+        else:
+            logger.warning("No backend available for zoom")
 
     def key_down(self, key_name: str) -> bool:
         """Presses a key down (without releasing)."""
@@ -298,6 +328,58 @@ class InputController:
             time.sleep(0.05)
             make_click()
 
+    def _mouse_down_windows(self, button: str = "left"):
+        flag = MOUSEEVENTF_RIGHTDOWN if button.lower() == "right" else MOUSEEVENTF_LEFTDOWN
+        inp = INPUT(
+            type=INPUT_MOUSE,
+            u=_INPUT_UNION(mi=MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0)),
+        )
+        arr = (INPUT * 1)(inp)
+        ctypes.windll.user32.SendInput(1, arr, ctypes.sizeof(INPUT))
+
+    def _mouse_up_windows(self, button: str = "left"):
+        flag = MOUSEEVENTF_RIGHTUP if button.lower() == "right" else MOUSEEVENTF_LEFTUP
+        inp = INPUT(
+            type=INPUT_MOUSE,
+            u=_INPUT_UNION(mi=MOUSEINPUT(dx=0, dy=0, mouseData=0, dwFlags=flag, time=0, dwExtraInfo=0)),
+        )
+        arr = (INPUT * 1)(inp)
+        ctypes.windll.user32.SendInput(1, arr, ctypes.sizeof(INPUT))
+
+    def _zoom_windows(self, direction: int):
+        wheel_delta = 120 if direction > 0 else -120
+        scan_ctrl = ctypes.windll.user32.MapVirtualKeyW(VK_CONTROL, 0)
+
+        inp_ctrl_down = INPUT(
+            type=INPUT_KEYBOARD,
+            u=_INPUT_UNION(ki=KEYBDINPUT(wVk=VK_CONTROL, wScan=scan_ctrl, dwFlags=0, time=0, dwExtraInfo=0)),
+        )
+        val_wheel = wheel_delta & 0xFFFFFFFF
+        inp_wheel = INPUT(
+            type=INPUT_MOUSE,
+            u=_INPUT_UNION(
+                mi=MOUSEINPUT(
+                    dx=0,
+                    dy=0,
+                    mouseData=val_wheel,
+                    dwFlags=MOUSEEVENTF_WHEEL,
+                    time=0,
+                    dwExtraInfo=0,
+                )
+            ),
+        )
+        inp_ctrl_up = INPUT(
+            type=INPUT_KEYBOARD,
+            u=_INPUT_UNION(ki=KEYBDINPUT(wVk=VK_CONTROL, wScan=scan_ctrl, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)),
+        )
+
+        try:
+            arr_press = (INPUT * 2)(inp_ctrl_down, inp_wheel)
+            ctypes.windll.user32.SendInput(2, arr_press, ctypes.sizeof(INPUT))
+        finally:
+            arr_release = (INPUT * 1)(inp_ctrl_up)
+            ctypes.windll.user32.SendInput(1, arr_release, ctypes.sizeof(INPUT))
+
     def _key_down_windows(self, key_name: str) -> bool:
         k_lower = key_name.lower()
         vk = VK_MAP.get(k_lower)
@@ -367,6 +449,16 @@ class InputController:
         btn = PynputButton.right if button.lower() == "right" else PynputButton.left
         click_count = 2 if double else 1
         self._pynput_mouse.click(btn, click_count)
+
+    def _zoom_pynput(self, direction: int):
+        if not PYNPUT_AVAILABLE or not self._pynput_mouse or not self._pynput_keyboard:
+            return
+        wheel_steps = 1 if direction > 0 else -1
+        try:
+            self._pynput_keyboard.press(PynputKey.ctrl)
+            self._pynput_mouse.scroll(0, wheel_steps)
+        finally:
+            self._pynput_keyboard.release(PynputKey.ctrl)
 
     def _resolve_pynput_key(self, key_name: str):
         if not PYNPUT_AVAILABLE or not self._pynput_keyboard:

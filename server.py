@@ -154,7 +154,6 @@ async def websocket_endpoint(websocket: WebSocket):
       - Click:      {"t": "c", "b": "left", "d": false}
       - Mouse Down: {"t": "md", "b": "left"}
       - Mouse Up:   {"t": "mu", "b": "left"}
-      - Zoom:       {"t": "z", "d": 1 | -1}
       - Key:        {"t": "k", "k": "left"}
       - Ping:       {"t": "p"}
     """
@@ -211,12 +210,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 if button == "left":
                     mouse_button_held = False
 
-            # 6. Zoom (Ctrl + Wheel)
-            elif msg_type == "z":
-                direction = int(data.get("d", 1))
-                input_controller.zoom(direction=direction)
-
-            # 7. Keystroke
+            # 6. Keystroke
             elif msg_type == "k":
                 key_name = str(data.get("k", ""))
                 if key_name:
@@ -224,7 +218,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     await asyncio.sleep(0.035)
                     input_controller.key_up(key_name)
 
-            # 8. Heartbeat ping
+            # 7. Heartbeat ping
             elif msg_type == "p":
                 await websocket.send_text('{"t":"pong"}')
 

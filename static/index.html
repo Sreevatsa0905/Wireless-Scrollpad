@@ -703,7 +703,7 @@
       let axisLock = 'none'; // 'none', 'vertical', 'horizontal', 'locked_double_tap'
       let isHorizontalCandidate = false;
 
-      // Trackpad Mode State Machine (Tap, Drag, Hold-to-Exit, Pinch)
+      // Trackpad Mode State Machine (Tap, Drag, Hold-to-Exit)
       let lastTapTime = 0;
       let lastTapPos = { x: 0, y: 0 };
       let pendingTapTimer = null;
@@ -711,11 +711,6 @@
       let holdToExitTimer = null;
       let holdToExitTriggered = false;
       let hasMovedPastThreshold = false;
-      let twoFingerActive = false;
-      let isPinching = false;
-      let pinchStartDist = 0;
-      let prevPinchDist = 0;
-      let pinchAccum = 0;
 
       // WebSocket Connection
       let ws = null;
@@ -784,7 +779,7 @@
           btnMode.textContent = 'Trackpad';
           btnMode.classList.add('trackpad');
           modeIndicator.textContent = 'TRACKPAD';
-          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • 2-finger right-click • Hold 750ms exit</span>';
+          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">2-finger tap right-click • Hold 750ms exit</span>';
           padHint.classList.remove('hidden');
         } else {
           btnMode.textContent = 'Scroll';
@@ -1067,10 +1062,6 @@
         } else {
           // --- TRACKPAD MODE ---
           if (touches.length === 1) {
-            if (twoFingerActive) {
-              // Ignore stray 1-finger touch until both fingers have lifted
-              return;
-            }
             const t = touches[0];
             activeTouches = {};
             activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
@@ -1106,7 +1097,6 @@
               }, 750);
             }
           } else if (touches.length === 2) {
-            twoFingerActive = true;
             if (holdToExitTimer) {
               clearTimeout(holdToExitTimer);
               holdToExitTimer = null;
@@ -1120,17 +1110,13 @@
               isDragging = false;
             }
 
-            const t0 = touches[0];
-            const t1 = touches[1];
-            pinchStartDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-            prevPinchDist = pinchStartDist;
-            pinchAccum = 0;
-            isPinching = false;
-            hasMovedPastThreshold = false;
-            touchStartTime = now;
             activeTouches = {};
-            activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
-            activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
+            for (let i = 0; i < touches.length; i++) {
+              const t = touches[i];
+              activeTouches[t.identifier] = { x: t.clientX, y: t.clientY };
+            }
+            touchStartTime = now;
+            hasMovedPastThreshold = false;
           }
         }
 
@@ -1201,8 +1187,6 @@
         } else {
           // --- TRACKPAD MODE ---
           if (touches.length === 1) {
-            if (twoFingerActive) return; // Ignore stray moves until all fingers lift
-
             const t = touches[0];
             const prev = activeTouches[t.identifier];
             if (prev) {
@@ -1248,31 +1232,13 @@
               holdToExitTimer = null;
             }
 
+            // 2-finger scroll
             const t0 = touches[0];
             const t1 = touches[1];
             const prev0 = activeTouches[t0.identifier];
             const prev1 = activeTouches[t1.identifier];
 
-            const currentDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-            const deltaDist = currentDist - prevPinchDist;
-            prevPinchDist = currentDist;
-
-            // Check pinch activation once finger distance delta exceeds 18px
-            if (Math.abs(currentDist - pinchStartDist) > 18) {
-              isPinching = true;
-              hasMovedPastThreshold = true;
-            }
-
-            if (isPinching) {
-              pinchAccum += deltaDist;
-              while (Math.abs(pinchAccum) >= 35) {
-                const dir = pinchAccum > 0 ? 1 : -1;
-                sendFrame({ t: 'z', d: dir });
-                safeVibrate([10]);
-                pinchAccum -= (dir * 35);
-              }
-            } else if (prev0 && prev1) {
-              // 2-finger scroll
+            if (prev0 && prev1) {
               const dy0 = t0.clientY - prev0.y;
               const dy1 = t1.clientY - prev1.y;
               const avgDy = (dy0 + dy1) / 2;
@@ -1284,10 +1250,10 @@
               if (scrollY !== 0) {
                 sendFrame({ t: 's', dy: scrollY, dx: 0 });
               }
-            }
 
-            activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
-            activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
+              activeTouches[t0.identifier] = { x: t0.clientX, y: t0.clientY };
+              activeTouches[t1.identifier] = { x: t1.clientX, y: t1.clientY };
+            }
           }
         }
       }, { passive: false });
@@ -1364,21 +1330,6 @@
             holdToExitTimer = null;
           }
 
-          // If two-finger gesture is active, wait until all fingers have lifted
-          if (twoFingerActive) {
-            if (e.touches.length === 0) {
-              twoFingerActive = false;
-              if (touchCountAtStart === 2 && !isPinching && !hasMovedPastThreshold && duration < 300) {
-                // 2-finger tap (< 300ms, not dragged) -> Right Click
-                sendFrame({ t: 'c', b: 'right', d: false });
-                safeVibrate([15, 25, 15]);
-              }
-            }
-            activeTouches = {};
-            touchVelocitySamples = [];
-            return;
-          }
-
           if (holdToExitTriggered) {
             holdToExitTriggered = false;
             activeTouches = {};
@@ -1411,16 +1362,13 @@
               sendFrame({ t: 'c', b: 'left', d: false });
               safeVibrate([15]);
             }, 180);
-          } else if (touchCountAtStart === 2 && !isPinching && !hasMovedPastThreshold && duration < 300) {
+          } else if (touchCountAtStart === 2 && !hasMovedPastThreshold && duration < 300) {
             // 2-finger tap (< 300ms, not dragged) -> Right Click
             sendFrame({ t: 'c', b: 'right', d: false });
             safeVibrate([15, 25, 15]);
           }
         }
 
-        if (e.touches.length === 0) {
-          twoFingerActive = false;
-        }
         activeTouches = {};
         touchVelocitySamples = [];
       }, { passive: false });
@@ -1439,8 +1387,6 @@
           isDragging = false;
         }
         holdToExitTriggered = false;
-        twoFingerActive = false;
-        isPinching = false;
         stopInertia();
         activeTouches = {};
         touchVelocitySamples = [];

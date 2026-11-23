@@ -165,20 +165,21 @@
       left: 0;
       width: 100%;
       z-index: 20;
-      transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
+      will-change: transform;
+      transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
       display: flex;
       flex-direction: column;
       align-items: center;
     }
 
-    #control-strip.collapsed {
-      transform: translateY(calc(100% - 14px));
-    }
-
     /* Grab Handle / Collapse Toggle */
     #collapse-handle {
       width: 100%;
-      height: 20px;
+      height: 24px;
+      padding: 4px 0;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -187,15 +188,15 @@
     }
 
     .handle-bar {
-      width: 36px;
-      height: 4px;
-      border-radius: 2px;
-      background-color: #2c2c30;
+      width: 38px;
+      height: 5px;
+      border-radius: 2.5px;
+      background-color: #323238;
       transition: background-color 0.2s, transform 0.2s;
     }
 
     #control-strip.collapsed .handle-bar {
-      background-color: #3a3a40;
+      background-color: #4a4a52;
     }
 
     .strip-content {
@@ -567,7 +568,7 @@
 
   <!-- Bottom Control Strip -->
   <div id="control-strip">
-    <div id="collapse-handle" title="Toggle control strip">
+    <div id="collapse-handle" title="Toggle control strip" role="button" aria-expanded="true">
       <div class="handle-bar"></div>
     </div>
     <div class="strip-content">
@@ -726,6 +727,10 @@
       let pinchRafPending = false;
       let pendingScale = 1.0;
 
+      // Direction-Vector tracking for 2-finger gesture arbitration
+      let id0 = null, id1 = null;
+      let x0_a = 0, y0_a = 0, x0_b = 0, y0_b = 0;
+
       // 2-Finger 2D Pan & Momentum
       let panAccumDx = 0, panAccumDy = 0;
       let panRafScheduled = false;
@@ -750,6 +755,7 @@
       const topBarLeft = document.getElementById('top-bar-left');
       const controlStrip = document.getElementById('control-strip');
       const collapseHandle = document.getElementById('collapse-handle');
+      const stripContent = document.querySelector('.strip-content');
       const chapterFlash = document.getElementById('chapter-flash');
 
       const btnPrev = document.getElementById('btn-prev');
@@ -1179,6 +1185,13 @@
           lastNonZeroPanTime = now;
           twoFingerVelocitySamples = [];
 
+          id0 = t0_touch.identifier;
+          id1 = t1_touch.identifier;
+          x0_a = t0_touch.clientX;
+          y0_a = t0_touch.clientY;
+          x0_b = t1_touch.clientX;
+          y0_b = t1_touch.clientY;
+
           activeTouches = {};
           activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
           activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
@@ -1379,17 +1392,29 @@
             const midTravel = Math.hypot(midX - midX0, midY - midY0);
             const distChange = Math.abs(currentDist - d0);
 
+            // Match touches by identifier (falling back to 0 and 1 if unmatched)
+            let touchA = (t0_touch.identifier === id0) ? t0_touch : (t1_touch.identifier === id0 ? t1_touch : t0_touch);
+            let touchB = (touchA === t0_touch) ? t1_touch : t0_touch;
+            const v1x = touchA.clientX - x0_a;
+            const v1y = touchA.clientY - y0_a;
+            const len1 = Math.hypot(v1x, v1y);
+            const v2x = touchB.clientX - x0_b;
+            const v2y = touchB.clientY - y0_b;
+            const len2 = Math.hypot(v2x, v2y);
+            const sameDirection = (len1 >= 8 && len2 >= 8) && (((v1x * v2x + v1y * v2y) / (len1 * len2)) > 0.45);
+
             // 1. Evaluate 'pinch' FIRST:
-            // Lock to 'pinch' if distChange >= 16 && distChange > midTravel * 1.25
-            if (distChange >= 16 && distChange > midTravel * 1.25) {
+            // Lock to 'pinch' ONLY if fingers are NOT moving in parallel AND distChange is significant:
+            // !sameDirection && distChange >= 16 && distChange > midTravel * 1.25
+            if (!sameDirection && distChange >= 16 && distChange > midTravel * 1.25) {
               twoFingerLock = 'pinch';
               pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
               sendFrame({ t: 'ps' });
               lastSentScale = 1.0;
               hasMovedPastThreshold = true;
             }
-            // 2. Otherwise, lock to 'pan' if (midTravel >= 12 && midTravel >= distChange * 0.95) OR (midTravel >= 22 && midTravel >= distChange * 0.8)
-            else if ((midTravel >= 12 && midTravel >= distChange * 0.95) || (midTravel >= 22 && midTravel >= distChange * 0.8)) {
+            // 2. Otherwise, lock to 'pan' if (sameDirection && midTravel >= 12) OR (midTravel >= 12 && midTravel >= distChange * 0.95) OR (midTravel >= 22 && midTravel >= distChange * 0.8)
+            else if ((sameDirection && midTravel >= 12) || (midTravel >= 12 && midTravel >= distChange * 0.95) || (midTravel >= 22 && midTravel >= distChange * 0.8)) {
               twoFingerLock = 'pan';
               hasMovedPastThreshold = true;
               const initDx = midX - midX0;
@@ -1548,6 +1573,12 @@
             lastNonZeroPanTime = 0;
             twoFingerVelocitySamples = [];
             pinchBaseDist = 0;
+            id0 = null;
+            id1 = null;
+            x0_a = 0;
+            y0_a = 0;
+            x0_b = 0;
+            y0_b = 0;
             activeTouches = {};
             touchVelocitySamples = [];
             return;
@@ -1565,6 +1596,12 @@
           lastNonZeroPanTime = 0;
           twoFingerVelocitySamples = [];
           pinchBaseDist = 0;
+          id0 = null;
+          id1 = null;
+          x0_a = 0;
+          y0_a = 0;
+          x0_b = 0;
+          y0_b = 0;
 
           if (suppressSingleFinger) {
             suppressSingleFinger = false;
@@ -1704,6 +1741,12 @@
         twoFingerActive = false;
         suppressSingleFinger = false;
         pinchBaseDist = 0;
+        id0 = null;
+        id1 = null;
+        x0_a = 0;
+        y0_a = 0;
+        x0_b = 0;
+        y0_b = 0;
         holdToExitTriggered = false;
         panAccumDx = 0;
         panAccumDy = 0;
@@ -1794,10 +1837,129 @@
         });
       }
 
-      // --- Bottom Strip Collapse ---
-      collapseHandle.addEventListener('click', () => {
-        controlStrip.classList.toggle('collapsed');
-      });
+      // --- Bottom Strip Drawer Controller ---
+      let isCollapsed = false;
+      let currentSheetOffset = 0;
+      let collapsedOffset = 64;
+
+      function updateCollapsedOffset() {
+        if (stripContent) {
+          collapsedOffset = stripContent.offsetHeight || 64;
+          if (isCollapsed) {
+            controlStrip.style.transform = `translateY(${collapsedOffset}px)`;
+          } else {
+            controlStrip.style.transform = 'translateY(0px)';
+          }
+        }
+      }
+
+      function setCollapsed(collapsed, shouldHaptic = false) {
+        const wasCollapsed = isCollapsed;
+        isCollapsed = collapsed;
+        currentSheetOffset = isCollapsed ? collapsedOffset : 0;
+        controlStrip.style.transform = `translateY(${currentSheetOffset}px)`;
+        controlStrip.classList.toggle('collapsed', isCollapsed);
+        if (collapseHandle) {
+          collapseHandle.setAttribute('aria-expanded', String(!isCollapsed));
+        }
+        if (shouldHaptic && wasCollapsed !== isCollapsed) {
+          safeVibrate([8]);
+        }
+      }
+
+      let handleDragStartY = 0;
+      let handleDragStartTime = 0;
+      let handleDragStartOffset = 0;
+      let handleLastY = 0;
+      let handleLastTime = 0;
+      let handleDragVy = 0;
+      let isDraggingHandle = false;
+      let lastHandleTouchEndTime = 0;
+
+      if (collapseHandle) {
+        collapseHandle.addEventListener('touchstart', function (e) {
+          e.stopPropagation();
+          if (e.touches.length !== 1) return;
+          const t = e.touches[0];
+          handleDragStartY = t.clientY;
+          handleLastY = t.clientY;
+          handleDragStartTime = performance.now();
+          handleLastTime = handleDragStartTime;
+          handleDragStartOffset = isCollapsed ? collapsedOffset : 0;
+          handleDragVy = 0;
+          isDraggingHandle = true;
+          controlStrip.style.transition = 'none';
+        }, { passive: false });
+
+        collapseHandle.addEventListener('touchmove', function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          if (!isDraggingHandle || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          const now = performance.now();
+          const stepDy = t.clientY - handleLastY;
+          const dt = now - handleLastTime;
+          if (dt > 0) {
+            handleDragVy = stepDy / dt;
+          }
+          handleLastY = t.clientY;
+          handleLastTime = now;
+
+          const totalDeltaY = t.clientY - handleDragStartY;
+          let newOffset = handleDragStartOffset + totalDeltaY;
+          newOffset = Math.max(0, Math.min(newOffset, collapsedOffset));
+          currentSheetOffset = newOffset;
+          controlStrip.style.transform = `translateY(${newOffset}px)`;
+        }, { passive: false });
+
+        function finishHandleDrag(e) {
+          if (!isDraggingHandle) return;
+          e.stopPropagation();
+          isDraggingHandle = false;
+          lastHandleTouchEndTime = performance.now();
+          controlStrip.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
+
+          const touchDuration = performance.now() - handleDragStartTime;
+          const totalTravel = Math.abs(handleLastY - handleDragStartY);
+          const wasCollapsed = isCollapsed;
+          let targetCollapsed = isCollapsed;
+
+          if (totalTravel < 8 && touchDuration < 300) {
+            targetCollapsed = !isCollapsed;
+          } else if (handleDragVy > 0.35) {
+            targetCollapsed = true;
+          } else if (handleDragVy < -0.35) {
+            targetCollapsed = false;
+          } else {
+            if (wasCollapsed) {
+              targetCollapsed = currentSheetOffset > (collapsedOffset * 0.65);
+            } else {
+              targetCollapsed = currentSheetOffset >= (collapsedOffset * 0.35);
+            }
+          }
+
+          setCollapsed(targetCollapsed, wasCollapsed !== targetCollapsed);
+        }
+
+        collapseHandle.addEventListener('touchend', finishHandleDrag, { passive: false });
+        collapseHandle.addEventListener('touchcancel', finishHandleDrag, { passive: false });
+
+        collapseHandle.addEventListener('click', function (e) {
+          if (performance.now() - lastHandleTouchEndTime < 400) {
+            return;
+          }
+          setCollapsed(!isCollapsed, true);
+        });
+      }
+
+      if (stripContent) {
+        stripContent.addEventListener('touchstart', function (e) {
+          e.stopPropagation();
+        }, { passive: true });
+      }
+
+      window.addEventListener('resize', updateCollapsedOffset);
+      window.addEventListener('orientationchange', updateCollapsedOffset);
 
       // --- Settings Modal ---
       function openSettings() {
@@ -1848,6 +2010,8 @@
 
       // --- Startup ---
       loadSettings();
+      updateCollapsedOffset();
+      setTimeout(updateCollapsedOffset, 100);
       connectWebSocket();
       requestWakeLock();
 

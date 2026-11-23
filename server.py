@@ -181,8 +181,8 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # 1. Scroll frame
             if msg_type == "s":
-                dy = float(data.get("dy", 0.0))
                 dx = float(data.get("dx", 0.0))
+                dy = float(data.get("dy", 0.0))
                 if dy != 0.0 or dx != 0.0:
                     input_controller.scroll(dx=dx, dy=dy)
 

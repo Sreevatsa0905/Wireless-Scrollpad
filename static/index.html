@@ -712,16 +712,25 @@
       let holdToExitTriggered = false;
       let hasMovedPastThreshold = false;
 
-      // 2-Finger & Pinch-to-Zoom State Machine ('none', 'pending', 'scroll', 'pinch')
+      // 2-Finger State Machine ('none', 'pending', 'pan', 'pinch')
       let twoFingerLock = 'none';
       let twoFingerActive = false;
       let d0 = 0;
       let midX0 = 0, midY0 = 0;
+      let lastMidX = 0, lastMidY = 0;
+      let lastMidTime = 0;
       let t0 = 0;
       let pinchBaseDist = 0;
       let lastSentScale = 1.0;
       let pinchRafPending = false;
       let pendingScale = 1.0;
+
+      // 2-Finger 2D Pan & Momentum
+      let panAccumDx = 0, panAccumDy = 0;
+      let panRafScheduled = false;
+      let twoFingerVx = 0, twoFingerVy = 0;
+      let twoFingerVelocitySamples = [];
+      let twoFingerInertiaAnimId = null;
 
       // WebSocket Connection
       let ws = null;
@@ -790,13 +799,13 @@
           btnMode.textContent = 'Trackpad';
           btnMode.classList.add('trackpad');
           modeIndicator.textContent = 'TRACKPAD';
-          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • 2-finger scroll & right-click • Hold 750ms exit</span>';
+          padHint.innerHTML = '1-finger move & tap • Double-tap & hold drag<br><span style="font-size:11px; color:#3a3a40;">2-finger 2D scroll & right-click • Pinch zoom • Hold 750ms exit</span>';
           padHint.classList.remove('hidden');
         } else {
           btnMode.textContent = 'Scroll';
           btnMode.classList.remove('trackpad');
           modeIndicator.textContent = 'SCROLL';
-          padHint.innerHTML = 'Swipe vertically to scroll • Double-tap for trackpad<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • Horizontal swipe chapters</span>';
+          padHint.innerHTML = '1-finger scroll • 2-finger 2D scroll with momentum<br><span style="font-size:11px; color:#3a3a40;">Pinch zoom • Horizontal swipe chapters • Double-tap trackpad</span>';
           padHint.classList.remove('hidden');
         }
       }
@@ -958,6 +967,87 @@
         }
       }
 
+      // --- 2-Finger 2D Pan Flush ---
+      function flushPanDeltas() {
+        panRafScheduled = false;
+        if (panAccumDx === 0 && panAccumDy === 0) return;
+
+        const s = settings.sensitivity * 1.6;
+        const sign = settings.natural ? 1 : -1;
+
+        // Windows sign convention:
+        // MOUSEEVENTF_WHEEL: positive dy = scroll up
+        // Natural mode: drag down (panAccumDy > 0) -> +dy (scroll up)
+        // MOUSEEVENTF_HWHEEL: positive dx = scroll right (viewport right, content left)
+        // Natural mode: drag left (panAccumDx < 0) -> +dx (scroll right)
+        const outDx = +(-panAccumDx * s * sign).toFixed(2);
+        const outDy = +(panAccumDy * s * sign).toFixed(2);
+
+        panAccumDx = 0;
+        panAccumDy = 0;
+
+        if (outDx !== 0 || outDy !== 0) {
+          sendFrame({ t: 's', dx: outDx, dy: outDy });
+        }
+      }
+
+      // --- 2-Finger 2D Trackpad-Style Inertia Decay ---
+      function stopTwoFingerInertia() {
+        if (twoFingerInertiaAnimId) {
+          cancelAnimationFrame(twoFingerInertiaAnimId);
+          twoFingerInertiaAnimId = null;
+        }
+        twoFingerVx = 0;
+        twoFingerVy = 0;
+      }
+
+      function startTwoFingerInertia(vx, vy) {
+        stopTwoFingerInertia();
+        const initialSpeed = Math.hypot(vx, vy);
+        if (initialSpeed < 0.4) return;
+
+        twoFingerVx = vx;
+        twoFingerVy = vy;
+        let lastTime = performance.now();
+
+        function inertia2DStep(now) {
+          const dt = Math.min(now - lastTime, 32);
+          lastTime = now;
+
+          if (dt > 0) {
+            flushPanDeltas();
+
+            const s = settings.sensitivity * 1.6;
+            const sign = settings.natural ? 1 : -1;
+
+            const stepX = twoFingerVx * dt;
+            const stepY = twoFingerVy * dt;
+
+            const outDx = +(-stepX * s * sign).toFixed(2);
+            const outDy = +(stepY * s * sign).toFixed(2);
+
+            if (outDx !== 0 || outDy !== 0) {
+              sendFrame({ t: 's', dx: outDx, dy: outDy });
+            }
+
+            // Exponential friction decay: friction = 0.92 per ~16.67ms frame
+            const decay = Math.pow(0.92, dt / 16.67);
+            twoFingerVx *= decay;
+            twoFingerVy *= decay;
+
+            if (Math.hypot(twoFingerVx, twoFingerVy) >= 0.4) {
+              twoFingerInertiaAnimId = requestAnimationFrame(inertia2DStep);
+            } else {
+              stopTwoFingerInertia();
+            }
+          } else {
+            twoFingerInertiaAnimId = requestAnimationFrame(inertia2DStep);
+          }
+        }
+
+        twoFingerInertiaAnimId = requestAnimationFrame(inertia2DStep);
+      }
+
       // --- Inertia Decay Loop (Scroll Mode) ---
       function stopInertia() {
         if (inertiaAnimId) {
@@ -965,6 +1055,7 @@
           inertiaAnimId = null;
         }
         releaseVelocity = 0;
+        stopTwoFingerInertia();
       }
 
       function startInertia(initialVelocity) {
@@ -1067,12 +1158,18 @@
           d0 = Math.hypot(t1_touch.clientX - t0_touch.clientX, t1_touch.clientY - t0_touch.clientY);
           midX0 = (t0_touch.clientX + t1_touch.clientX) / 2;
           midY0 = (t0_touch.clientY + t1_touch.clientY) / 2;
+          lastMidX = midX0;
+          lastMidY = midY0;
+          lastMidTime = now;
           t0 = now;
           twoFingerLock = 'pending';
           twoFingerActive = true;
           hasMovedPastThreshold = false;
           pinchBaseDist = 0;
           lastSentScale = 1.0;
+          panAccumDx = 0;
+          panAccumDy = 0;
+          twoFingerVelocitySamples = [];
 
           activeTouches = {};
           activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
@@ -1266,59 +1363,57 @@
           const midX = (t0_touch.clientX + t1_touch.clientX) / 2;
           const midY = (t0_touch.clientY + t1_touch.clientY) / 2;
 
-          // Arbitration while twoFingerLock is pending
+          // Arbitration while twoFingerLock is pending (Unified in BOTH modes)
           if (twoFingerLock === 'pending') {
             const midTravel = Math.hypot(midX - midX0, midY - midY0);
             const distChange = Math.abs(currentDist - d0);
 
-            if (mode === 'trackpad') {
-              // Lock to 'scroll' (2-finger vertical scroll) if midTravel >= 12 AND midTravel >= distChange * 1.1
-              if (midTravel >= 12 && midTravel >= distChange * 1.1) {
-                twoFingerLock = 'scroll';
-                hasMovedPastThreshold = true;
-              }
-              // Lock to 'pinch' if distChange >= 24 AND distChange > midTravel * 1.4
-              else if (distChange >= 24 && distChange > midTravel * 1.4) {
-                twoFingerLock = 'pinch';
-                pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
-                sendFrame({ t: 'ps' });
-                lastSentScale = 1.0;
-                hasMovedPastThreshold = true;
-              }
-            } else {
-              // Scroll mode: Lock to 'pinch' if distChange >= 20
-              if (distChange >= 20) {
-                twoFingerLock = 'pinch';
-                pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
-                sendFrame({ t: 'ps' });
-                lastSentScale = 1.0;
-                hasMovedPastThreshold = true;
-              }
+            // Lock to 'pan' if midTravel >= 12 AND midTravel >= distChange * 1.1
+            if (midTravel >= 12 && midTravel >= distChange * 1.1) {
+              twoFingerLock = 'pan';
+              hasMovedPastThreshold = true;
+              lastMidX = midX;
+              lastMidY = midY;
+              lastMidTime = now;
+              twoFingerVelocitySamples = [];
+              panAccumDx = 0;
+              panAccumDy = 0;
+            }
+            // Lock to 'pinch' if distChange >= 24 AND distChange > midTravel * 1.4
+            else if (distChange >= 24 && distChange > midTravel * 1.4) {
+              twoFingerLock = 'pinch';
+              pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
+              sendFrame({ t: 'ps' });
+              lastSentScale = 1.0;
+              hasMovedPastThreshold = true;
             }
           }
 
           // Locked 2-finger actions
-          if (twoFingerLock === 'scroll' && mode === 'trackpad') {
-            // Existing 2-finger scroll
-            const prev0 = activeTouches[t0_touch.identifier];
-            const prev1 = activeTouches[t1_touch.identifier];
+          if (twoFingerLock === 'pan') {
+            const stepMidDx = midX - lastMidX;
+            const stepMidDy = midY - lastMidY;
+            const rawDt = now - lastMidTime;
+            const dt = Math.max(8, Math.min(rawDt, 50));
+            lastMidX = midX;
+            lastMidY = midY;
+            lastMidTime = now;
 
-            if (prev0 && prev1) {
-              const dy0 = t0_touch.clientY - prev0.y;
-              const dy1 = t1_touch.clientY - prev1.y;
-              const avgDy = (dy0 + dy1) / 2;
-              if (Math.abs(avgDy) > 2) hasMovedPastThreshold = true;
+            panAccumDx += stepMidDx;
+            panAccumDy += stepMidDy;
 
-              const scale = settings.sensitivity * 1.6;
-              const sign = settings.natural ? 1 : -1;
-              const scrollY = Math.round(avgDy * scale * sign);
-              if (scrollY !== 0) {
-                sendFrame({ t: 's', dy: scrollY, dx: 0 });
-              }
-
-              activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
-              activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
+            twoFingerVelocitySamples.push({ vx: stepMidDx / dt, vy: stepMidDy / dt, time: now });
+            if (twoFingerVelocitySamples.length > 5) {
+              twoFingerVelocitySamples.shift();
             }
+
+            if (!panRafScheduled) {
+              panRafScheduled = true;
+              requestAnimationFrame(flushPanDeltas);
+            }
+
+            activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
+            activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
           } else if (twoFingerLock === 'pinch') {
             if (pinchBaseDist > 0) {
               const newScale = +(currentDist / pinchBaseDist).toFixed(3);
@@ -1353,6 +1448,26 @@
           pinchBaseDist = 0;
         }
 
+        // Clean End & Momentum Inertia for Pan
+        if (twoFingerLock === 'pan') {
+          flushPanDeltas();
+          if (now - lastMidTime < 80 && twoFingerVelocitySamples.length > 0) {
+            let totalWeight = 0;
+            let weightedVx = 0;
+            let weightedVy = 0;
+            for (let i = 0; i < twoFingerVelocitySamples.length; i++) {
+              const weight = i + 1;
+              weightedVx += twoFingerVelocitySamples[i].vx * weight;
+              weightedVy += twoFingerVelocitySamples[i].vy * weight;
+              totalWeight += weight;
+            }
+            const avgVx = weightedVx / totalWeight;
+            const avgVy = weightedVy / totalWeight;
+            startTwoFingerInertia(avgVx, avgVy);
+          }
+          twoFingerLock = 'none';
+        }
+
         // Two-Finger Gestures End Handling
         if (twoFingerActive) {
           if (e.touches.length === 0) {
@@ -1367,6 +1482,9 @@
             }
             twoFingerActive = false;
             twoFingerLock = 'none';
+            panAccumDx = 0;
+            panAccumDy = 0;
+            twoFingerVelocitySamples = [];
             activeTouches = {};
             touchVelocitySamples = [];
             return;
@@ -1505,7 +1623,11 @@
         twoFingerActive = false;
         pinchBaseDist = 0;
         holdToExitTriggered = false;
+        stopTwoFingerInertia();
         stopInertia();
+        panAccumDx = 0;
+        panAccumDy = 0;
+        twoFingerVelocitySamples = [];
         activeTouches = {};
         touchVelocitySamples = [];
       });

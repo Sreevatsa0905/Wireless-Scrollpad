@@ -191,8 +191,8 @@ if CURRENT_OS == "Windows":
 class InputController:
     def __init__(self):
         self.os_name = CURRENT_OS
-        self._accum_wheel_y = 0.0
-        self._accum_wheel_x = 0.0
+        self._accum_scroll_y = 0.0
+        self._accum_scroll_x = 0.0
         self._accum_move_x = 0.0
         self._accum_move_y = 0.0
 
@@ -224,11 +224,13 @@ class InputController:
 
         logger.info(f"Initialized InputController on {self.os_name} (Quartz={QUARTZ_AVAILABLE}, Pynput={PYNPUT_AVAILABLE})")
 
-    def scroll(self, dx: float, dy: float):
+    def scroll(self, dx: float = 0.0, dy: float = 0.0):
         """
-        Smooth scrolling.
+        Smooth scrolling (horizontal and vertical).
         dy > 0: scroll up (forward wheel)
         dy < 0: scroll down (backward wheel)
+        dx > 0: scroll right (tilt right)
+        dx < 0: scroll left (tilt left)
         """
         if self.os_name == "Windows":
             self._scroll_windows(dx, dy)
@@ -315,16 +317,16 @@ class InputController:
 
     # --- Windows Implementation ---
     def _scroll_windows(self, dx: float, dy: float):
-        self._accum_wheel_y += dy
-        self._accum_wheel_x += dx
+        self._accum_scroll_y += dy
+        self._accum_scroll_x += dx
 
-        step_y = int(self._accum_wheel_y)
-        step_x = int(self._accum_wheel_x)
+        step_y = int(self._accum_scroll_y)
+        step_x = int(self._accum_scroll_x)
 
         if step_y != 0:
-            self._accum_wheel_y -= step_y
+            self._accum_scroll_y -= step_y
         if step_x != 0:
-            self._accum_wheel_x -= step_x
+            self._accum_scroll_x -= step_x
 
         if step_y == 0 and step_x == 0:
             return

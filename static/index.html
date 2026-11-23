@@ -712,14 +712,15 @@
       let holdToExitTriggered = false;
       let hasMovedPastThreshold = false;
 
-      // 2-Finger State Machine ('none', 'pending', 'pan', 'pinch')
-      let twoFingerLock = 'none';
+      // 2-Finger State Machine ('pending', 'pan', 'pinch', null)
+      let twoFingerLock = null;
       let twoFingerActive = false;
+      let suppressSingleFinger = false;
       let d0 = 0;
       let midX0 = 0, midY0 = 0;
-      let lastMidX = 0, lastMidY = 0;
+      let prevMidX = 0, prevMidY = 0;
       let lastMidTime = 0;
-      let t0 = 0;
+      let twoFingerStartTime = 0;
       let pinchBaseDist = 0;
       let lastSentScale = 1.0;
       let pinchRafPending = false;
@@ -1161,12 +1162,13 @@
           d0 = Math.hypot(t1_touch.clientX - t0_touch.clientX, t1_touch.clientY - t0_touch.clientY);
           midX0 = (t0_touch.clientX + t1_touch.clientX) / 2;
           midY0 = (t0_touch.clientY + t1_touch.clientY) / 2;
-          lastMidX = midX0;
-          lastMidY = midY0;
+          prevMidX = midX0;
+          prevMidY = midY0;
           lastMidTime = now;
-          t0 = now;
+          twoFingerStartTime = now;
           twoFingerLock = 'pending';
           twoFingerActive = true;
+          suppressSingleFinger = false;
           hasMovedPastThreshold = false;
           pinchBaseDist = 0;
           lastSentScale = 1.0;
@@ -1181,7 +1183,7 @@
           activeTouches[t0_touch.identifier] = { x: t0_touch.clientX, y: t0_touch.clientY };
           activeTouches[t1_touch.identifier] = { x: t1_touch.clientX, y: t1_touch.clientY };
         } else if (touches.length === 1) {
-          if (twoFingerActive) {
+          if (twoFingerActive || suppressSingleFinger) {
             // Ignore stray 1-finger touch until both fingers have lifted
             return;
           }
@@ -1266,7 +1268,7 @@
         const touches = e.touches;
 
         if (touches.length === 1) {
-          if (twoFingerActive) return; // Suppress stray 1-finger move until all fingers lift
+          if (twoFingerActive || suppressSingleFinger) return; // Suppress stray 1-finger move until all fingers lift
 
           if (mode === 'scroll') {
             // --- SCROLL MODE (Single finger vertical scroll or blind chapter swipe candidate) ---
@@ -1377,38 +1379,42 @@
             const midTravel = Math.hypot(midX - midX0, midY - midY0);
             const distChange = Math.abs(currentDist - d0);
 
-            // Lock to 'pan' if midTravel >= 12 AND midTravel >= distChange * 1.1
-            if (midTravel >= 12 && midTravel >= distChange * 1.1) {
-              twoFingerLock = 'pan';
-              hasMovedPastThreshold = true;
-              lastMidX = midX;
-              lastMidY = midY;
-              lastMidTime = now;
-              lastNonZeroPanTime = now;
-              lastPanDx = 0;
-              lastPanDy = 0;
-              twoFingerVelocitySamples = [];
-              panAccumDx = 0;
-              panAccumDy = 0;
-            }
-            // Lock to 'pinch' if distChange >= 16 AND distChange > midTravel * 1.25
-            else if (distChange >= 16 && distChange > midTravel * 1.25) {
+            // 1. Evaluate 'pinch' FIRST:
+            // Lock to 'pinch' if distChange >= 16 && distChange > midTravel * 1.25
+            if (distChange >= 16 && distChange > midTravel * 1.25) {
               twoFingerLock = 'pinch';
               pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
               sendFrame({ t: 'ps' });
               lastSentScale = 1.0;
               hasMovedPastThreshold = true;
             }
+            // 2. Otherwise, lock to 'pan' if (midTravel >= 12 && midTravel >= distChange * 0.95) OR (midTravel >= 22 && midTravel >= distChange * 0.8)
+            else if ((midTravel >= 12 && midTravel >= distChange * 0.95) || (midTravel >= 22 && midTravel >= distChange * 0.8)) {
+              twoFingerLock = 'pan';
+              hasMovedPastThreshold = true;
+              const initDx = midX - midX0;
+              const initDy = midY - midY0;
+              const initDt = Math.max(8, Math.min(now - twoFingerStartTime, 50));
+              prevMidX = midX;
+              prevMidY = midY;
+              lastMidTime = now;
+              lastNonZeroPanTime = now;
+              lastPanDx = initDx;
+              lastPanDy = initDy;
+              twoFingerVelocitySamples = [{ vx: initDx / initDt, vy: initDy / initDt, time: now }];
+              panAccumDx = initDx;
+              panAccumDy = initDy;
+            }
           }
 
           // Locked 2-finger actions
           if (twoFingerLock === 'pan') {
-            let stepMidDx = midX - lastMidX;
-            let stepMidDy = midY - lastMidY;
+            let stepMidDx = midX - prevMidX;
+            let stepMidDy = midY - prevMidY;
             const rawDt = now - lastMidTime;
             const dt = Math.max(8, Math.min(rawDt, 50));
-            lastMidX = midX;
-            lastMidY = midY;
+            prevMidX = midX;
+            prevMidY = midY;
             lastMidTime = now;
 
             // Light Cross-Axis Noise Floor (while panning):
@@ -1488,69 +1494,82 @@
         const now = performance.now();
         const duration = now - touchStartTime;
 
-        // Clean End Safety for Pinch
-        if (twoFingerLock === 'pinch') {
-          sendFrame({ t: 'pe' });
-          twoFingerLock = 'none';
-          pinchBaseDist = 0;
-        }
-
-        // Clean End & Momentum Inertia for Pan
-        if (twoFingerLock === 'pan') {
-          flushPanDeltas();
-          const timeSinceLastPan = now - lastNonZeroPanTime;
-          // Pause-to-Stop: if more than 65ms passed since the last non-zero pan move,
-          // force release velocity to (0, 0) so no unwanted coast fires.
-          if (timeSinceLastPan <= 65 && twoFingerVelocitySamples.length > 0) {
-            const recentSamples = twoFingerVelocitySamples.filter(s => now - s.time <= 75);
-            if (recentSamples.length > 0) {
-              let totalWeight = 0;
-              let weightedVx = 0;
-              let weightedVy = 0;
-              for (let i = 0; i < recentSamples.length; i++) {
-                const weight = i + 1;
-                weightedVx += recentSamples[i].vx * weight;
-                weightedVy += recentSamples[i].vy * weight;
-                totalWeight += weight;
+        // Two-Finger Gestures End Handling (When e.touches.length < 2 while twoFingerActive is true)
+        if (twoFingerActive && e.touches.length < 2) {
+          if (twoFingerLock === 'pinch') {
+            sendFrame({ t: 'pe' });
+            pinchBaseDist = 0;
+          } else if (twoFingerLock === 'pan') {
+            flushPanDeltas();
+            const timeSinceLastPan = now - lastNonZeroPanTime;
+            // Pause-to-Stop: if more than 65ms passed since the last non-zero pan move,
+            // force release velocity to (0, 0) so no unwanted coast fires.
+            if (timeSinceLastPan <= 65 && twoFingerVelocitySamples.length > 0) {
+              const recentSamples = twoFingerVelocitySamples.filter(s => now - s.time <= 75);
+              if (recentSamples.length > 0) {
+                let totalWeight = 0;
+                let weightedVx = 0;
+                let weightedVy = 0;
+                for (let i = 0; i < recentSamples.length; i++) {
+                  const weight = i + 1;
+                  weightedVx += recentSamples[i].vx * weight;
+                  weightedVy += recentSamples[i].vy * weight;
+                  totalWeight += weight;
+                }
+                const avgVx = weightedVx / totalWeight;
+                const avgVy = weightedVy / totalWeight;
+                const releaseSpeed = Math.hypot(avgVx, avgVy);
+                // Skip launching momentum if release speed is tiny (< 0.65 px/ms)
+                if (releaseSpeed >= 0.65) {
+                  startTwoFingerInertia(avgVx, avgVy);
+                }
               }
-              const avgVx = weightedVx / totalWeight;
-              const avgVy = weightedVy / totalWeight;
-              const releaseSpeed = Math.hypot(avgVx, avgVy);
-              // Skip launching momentum if release speed is tiny (< 0.65 px/ms)
-              if (releaseSpeed >= 0.65) {
-                startTwoFingerInertia(avgVx, avgVy);
-              }
+            }
+          } else if (twoFingerLock === 'pending') {
+            if (now - twoFingerStartTime < 300 && mode === 'trackpad' && !hasMovedPastThreshold) {
+              // 2-finger tap (< 300ms, not dragged) -> Right Click
+              sendFrame({ t: 'c', b: 'right', d: false });
+              safeVibrate([15, 25, 15]);
             }
           }
-          twoFingerLock = 'none';
-        }
 
-        // Two-Finger Gestures End Handling
-        if (twoFingerActive) {
-          if (e.touches.length === 0) {
-            // Both fingers have lifted
-            if (twoFingerLock === 'pending' && mode === 'trackpad') {
-              const tapDuration = now - t0;
-              if (tapDuration < 300 && !hasMovedPastThreshold) {
-                // 2-finger tap (< 300ms, not dragged) -> Right Click
-                sendFrame({ t: 'c', b: 'right', d: false });
-                safeVibrate([15, 25, 15]);
-              }
-            }
-            twoFingerActive = false;
-            twoFingerLock = 'none';
+          twoFingerLock = null;
+          twoFingerActive = false;
+          if (e.touches.length === 1) {
+            suppressSingleFinger = true;
+            activeTouches = {};
+            return;
+          } else if (e.touches.length === 0) {
+            suppressSingleFinger = false;
             panAccumDx = 0;
             panAccumDy = 0;
             lastPanDx = 0;
             lastPanDy = 0;
             lastNonZeroPanTime = 0;
             twoFingerVelocitySamples = [];
+            pinchBaseDist = 0;
             activeTouches = {};
             touchVelocitySamples = [];
             return;
-          } else {
-            // One finger lifted while one remains: keep twoFingerActive to suppress stray 1-finger events
+          }
+        }
+
+        // Whenever all fingers have lifted, unconditionally reset state
+        if (e.touches.length === 0) {
+          twoFingerLock = null;
+          twoFingerActive = false;
+          panAccumDx = 0;
+          panAccumDy = 0;
+          lastPanDx = 0;
+          lastPanDy = 0;
+          lastNonZeroPanTime = 0;
+          twoFingerVelocitySamples = [];
+          pinchBaseDist = 0;
+
+          if (suppressSingleFinger) {
+            suppressSingleFinger = false;
             activeTouches = {};
+            touchVelocitySamples = [];
             return;
           }
         }
@@ -1679,12 +1698,13 @@
         if (twoFingerLock === 'pinch') {
           sendFrame({ t: 'pe' });
         }
-        twoFingerLock = 'none';
-        twoFingerActive = false;
-        pinchBaseDist = 0;
-        holdToExitTriggered = false;
         stopTwoFingerInertia();
         stopInertia();
+        twoFingerLock = null;
+        twoFingerActive = false;
+        suppressSingleFinger = false;
+        pinchBaseDist = 0;
+        holdToExitTriggered = false;
         panAccumDx = 0;
         panAccumDy = 0;
         lastPanDx = 0;

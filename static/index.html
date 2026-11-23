@@ -731,6 +731,9 @@
       let twoFingerVx = 0, twoFingerVy = 0;
       let twoFingerVelocitySamples = [];
       let twoFingerInertiaAnimId = null;
+      let lastPanDx = 0;
+      let lastPanDy = 0;
+      let lastNonZeroPanTime = 0;
 
       // WebSocket Connection
       let ws = null;
@@ -1004,7 +1007,7 @@
       function startTwoFingerInertia(vx, vy) {
         stopTwoFingerInertia();
         const initialSpeed = Math.hypot(vx, vy);
-        if (initialSpeed < 0.4) return;
+        if (initialSpeed < 0.65) return;
 
         twoFingerVx = vx;
         twoFingerVy = vy;
@@ -1169,6 +1172,9 @@
           lastSentScale = 1.0;
           panAccumDx = 0;
           panAccumDy = 0;
+          lastPanDx = 0;
+          lastPanDy = 0;
+          lastNonZeroPanTime = now;
           twoFingerVelocitySamples = [];
 
           activeTouches = {};
@@ -1252,6 +1258,9 @@
 
       touchpad.addEventListener('touchmove', function (e) {
         e.preventDefault(); // Block pull-to-refresh & browser bounce
+
+        // Unconditionally cancel any running momentum loop whenever fingers are moving
+        stopInertia();
 
         const now = performance.now();
         const touches = e.touches;
@@ -1375,12 +1384,15 @@
               lastMidX = midX;
               lastMidY = midY;
               lastMidTime = now;
+              lastNonZeroPanTime = now;
+              lastPanDx = 0;
+              lastPanDy = 0;
               twoFingerVelocitySamples = [];
               panAccumDx = 0;
               panAccumDy = 0;
             }
-            // Lock to 'pinch' if distChange >= 24 AND distChange > midTravel * 1.4
-            else if (distChange >= 24 && distChange > midTravel * 1.4) {
+            // Lock to 'pinch' if distChange >= 16 AND distChange > midTravel * 1.25
+            else if (distChange >= 16 && distChange > midTravel * 1.25) {
               twoFingerLock = 'pinch';
               pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
               sendFrame({ t: 'ps' });
@@ -1391,21 +1403,56 @@
 
           // Locked 2-finger actions
           if (twoFingerLock === 'pan') {
-            const stepMidDx = midX - lastMidX;
-            const stepMidDy = midY - lastMidY;
+            let stepMidDx = midX - lastMidX;
+            let stepMidDy = midY - lastMidY;
             const rawDt = now - lastMidTime;
             const dt = Math.max(8, Math.min(rawDt, 50));
             lastMidX = midX;
             lastMidY = midY;
             lastMidTime = now;
 
-            panAccumDx += stepMidDx;
-            panAccumDy += stepMidDy;
+            // Light Cross-Axis Noise Floor (while panning):
+            // If one axis is strongly dominant during a frame (|dy| > 3.5 * |dx| and |dx| < 0.8),
+            // zero out the tiny dx jitter (and vice versa for dy)
+            if (Math.abs(stepMidDy) > 3.5 * Math.abs(stepMidDx) && Math.abs(stepMidDx) < 0.8) {
+              stepMidDx = 0;
+            } else if (Math.abs(stepMidDx) > 3.5 * Math.abs(stepMidDy) && Math.abs(stepMidDy) < 0.8) {
+              stepMidDy = 0;
+            }
 
+            // Axis Reversal Sign Clearing:
+            // Whenever movement reverses sign on an axis (dx * lastPanDx < 0 or dy * lastPanDy < 0),
+            // immediately clear that axis's velocity history so prior momentum never fights the new direction.
+            if (lastPanDx !== 0 && stepMidDx * lastPanDx < 0) {
+              for (let i = 0; i < twoFingerVelocitySamples.length; i++) {
+                twoFingerVelocitySamples[i].vx = 0;
+              }
+            }
+            if (stepMidDx !== 0) {
+              lastPanDx = stepMidDx;
+            }
+
+            if (lastPanDy !== 0 && stepMidDy * lastPanDy < 0) {
+              for (let i = 0; i < twoFingerVelocitySamples.length; i++) {
+                twoFingerVelocitySamples[i].vy = 0;
+              }
+            }
+            if (stepMidDy !== 0) {
+              lastPanDy = stepMidDy;
+            }
+
+            if (stepMidDx !== 0 || stepMidDy !== 0) {
+              lastNonZeroPanTime = now;
+            }
+
+            // Keep the pan velocity sample window short (<= 75ms)
             twoFingerVelocitySamples.push({ vx: stepMidDx / dt, vy: stepMidDy / dt, time: now });
-            if (twoFingerVelocitySamples.length > 5) {
+            while (twoFingerVelocitySamples.length > 0 && (now - twoFingerVelocitySamples[0].time > 75)) {
               twoFingerVelocitySamples.shift();
             }
+
+            panAccumDx += stepMidDx;
+            panAccumDy += stepMidDy;
 
             if (!panRafScheduled) {
               panRafScheduled = true;
@@ -1451,19 +1498,29 @@
         // Clean End & Momentum Inertia for Pan
         if (twoFingerLock === 'pan') {
           flushPanDeltas();
-          if (now - lastMidTime < 80 && twoFingerVelocitySamples.length > 0) {
-            let totalWeight = 0;
-            let weightedVx = 0;
-            let weightedVy = 0;
-            for (let i = 0; i < twoFingerVelocitySamples.length; i++) {
-              const weight = i + 1;
-              weightedVx += twoFingerVelocitySamples[i].vx * weight;
-              weightedVy += twoFingerVelocitySamples[i].vy * weight;
-              totalWeight += weight;
+          const timeSinceLastPan = now - lastNonZeroPanTime;
+          // Pause-to-Stop: if more than 65ms passed since the last non-zero pan move,
+          // force release velocity to (0, 0) so no unwanted coast fires.
+          if (timeSinceLastPan <= 65 && twoFingerVelocitySamples.length > 0) {
+            const recentSamples = twoFingerVelocitySamples.filter(s => now - s.time <= 75);
+            if (recentSamples.length > 0) {
+              let totalWeight = 0;
+              let weightedVx = 0;
+              let weightedVy = 0;
+              for (let i = 0; i < recentSamples.length; i++) {
+                const weight = i + 1;
+                weightedVx += recentSamples[i].vx * weight;
+                weightedVy += recentSamples[i].vy * weight;
+                totalWeight += weight;
+              }
+              const avgVx = weightedVx / totalWeight;
+              const avgVy = weightedVy / totalWeight;
+              const releaseSpeed = Math.hypot(avgVx, avgVy);
+              // Skip launching momentum if release speed is tiny (< 0.65 px/ms)
+              if (releaseSpeed >= 0.65) {
+                startTwoFingerInertia(avgVx, avgVy);
+              }
             }
-            const avgVx = weightedVx / totalWeight;
-            const avgVy = weightedVy / totalWeight;
-            startTwoFingerInertia(avgVx, avgVy);
           }
           twoFingerLock = 'none';
         }
@@ -1484,6 +1541,9 @@
             twoFingerLock = 'none';
             panAccumDx = 0;
             panAccumDy = 0;
+            lastPanDx = 0;
+            lastPanDy = 0;
+            lastNonZeroPanTime = 0;
             twoFingerVelocitySamples = [];
             activeTouches = {};
             touchVelocitySamples = [];
@@ -1627,6 +1687,9 @@
         stopInertia();
         panAccumDx = 0;
         panAccumDy = 0;
+        lastPanDx = 0;
+        lastPanDy = 0;
+        lastNonZeroPanTime = 0;
         twoFingerVelocitySamples = [];
         activeTouches = {};
         touchVelocitySamples = [];

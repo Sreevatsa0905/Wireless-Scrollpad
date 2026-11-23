@@ -198,6 +198,7 @@ class InputController:
 
         self._touch_injection_ready = False
         self._pinch_active = False
+        self._pinch_base_half = 60
         self._pinch_anchor_x = 0
         self._pinch_anchor_y = 0
         self._pinch_screen_w = 1920
@@ -232,6 +233,12 @@ class InputController:
         dx > 0: scroll right (tilt right)
         dx < 0: scroll left (tilt left)
         """
+        # Reset accumulator when reversing direction to eliminate deadzone drag
+        if dx * self._accum_scroll_x < 0:
+            self._accum_scroll_x = 0.0
+        if dy * self._accum_scroll_y < 0:
+            self._accum_scroll_y = 0.0
+
         if self.os_name == "Windows":
             self._scroll_windows(dx, dy)
         elif self.os_name == "Darwin" and QUARTZ_AVAILABLE:
@@ -317,6 +324,11 @@ class InputController:
 
     # --- Windows Implementation ---
     def _scroll_windows(self, dx: float, dy: float):
+        if dx * self._accum_scroll_x < 0:
+            self._accum_scroll_x = 0.0
+        if dy * self._accum_scroll_y < 0:
+            self._accum_scroll_y = 0.0
+
         self._accum_scroll_y += dy
         self._accum_scroll_x += dx
 
@@ -506,22 +518,27 @@ class InputController:
             self._pinch_screen_w = max(sw, 800)
             self._pinch_screen_h = max(sh, 600)
 
-            # Clamp anchor_x inside [200, screen_w - 200] (or center if screen < 400)
-            if self._pinch_screen_w > 400:
-                anchor_x = max(200, min(pt.x, self._pinch_screen_w - 200))
+            base_half = min(260, self._pinch_screen_w // 5)
+            self._pinch_base_half = base_half
+
+            # Clamp anchor_x safely within [base_half + 20, screen_w - base_half - 20]
+            min_x = base_half + 20
+            max_x = max(min_x, self._pinch_screen_w - base_half - 20)
+            if max_x > min_x:
+                anchor_x = max(min_x, min(pt.x, max_x))
             else:
                 anchor_x = self._pinch_screen_w // 2
 
-            # Clamp anchor_y inside [50, screen_h - 50]
-            anchor_y = max(50, min(pt.y, self._pinch_screen_h - 50))
+            # Clamp anchor_y within [60, screen_h - 60]
+            anchor_y = max(60, min(pt.y, self._pinch_screen_h - 60))
 
             self._pinch_anchor_x = anchor_x
             self._pinch_anchor_y = anchor_y
 
             flags = POINTER_FLAG_DOWN | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
             arr = (POINTER_TOUCH_INFO * 2)(
-                self._create_touch_contact(0, anchor_x - 60, anchor_y, flags),
-                self._create_touch_contact(1, anchor_x + 60, anchor_y, flags),
+                self._create_touch_contact(0, anchor_x - base_half, anchor_y, flags),
+                self._create_touch_contact(1, anchor_x + base_half, anchor_y, flags),
             )
             res = ctypes.windll.user32.InjectTouchInput(2, arr)
             self._pinch_active = bool(res)
@@ -533,8 +550,13 @@ class InputController:
         if not self._pinch_active:
             return
         try:
-            max_half = max(20, min(self._pinch_anchor_x - 10, self._pinch_screen_w - 10 - self._pinch_anchor_x))
-            half_dist = int(max(15, min(60.0 * scale, max_half)))
+            if scale >= 1.0:
+                effective_scale = 1.0 + (scale - 1.0) * 1.5
+            else:
+                effective_scale = max(0.06, 1.0 - (1.0 - scale) * 1.85)
+
+            max_half = max(40, min(self._pinch_anchor_x - 10, self._pinch_screen_w - 10 - self._pinch_anchor_x))
+            half_dist = int(max(18, min(self._pinch_base_half * effective_scale, max_half)))
 
             flags = POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
             arr = (POINTER_TOUCH_INFO * 2)(
@@ -551,9 +573,10 @@ class InputController:
         self._pinch_active = False
         try:
             flags = POINTER_FLAG_UP
+            base_half = getattr(self, "_pinch_base_half", 60)
             arr = (POINTER_TOUCH_INFO * 2)(
-                self._create_touch_contact(0, self._pinch_anchor_x - 60, self._pinch_anchor_y, flags),
-                self._create_touch_contact(1, self._pinch_anchor_x + 60, self._pinch_anchor_y, flags),
+                self._create_touch_contact(0, self._pinch_anchor_x - base_half, self._pinch_anchor_y, flags),
+                self._create_touch_contact(1, self._pinch_anchor_x + base_half, self._pinch_anchor_y, flags),
             )
             ctypes.windll.user32.InjectTouchInput(2, arr)
         except Exception as e:

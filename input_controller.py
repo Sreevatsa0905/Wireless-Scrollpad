@@ -234,10 +234,12 @@ class InputController:
         dx < 0: scroll left (tilt left)
         """
         # Reset accumulator when reversing direction to eliminate deadzone drag
-        if dx * self._accum_scroll_x < 0:
-            self._accum_scroll_x = 0.0
-        if dy * self._accum_scroll_y < 0:
-            self._accum_scroll_y = 0.0
+        if dx != 0.0:
+            if dx * self._accum_scroll_x < 0:
+                self._accum_scroll_x = 0.0
+        if dy != 0.0:
+            if dy * self._accum_scroll_y < 0:
+                self._accum_scroll_y = 0.0
 
         if self.os_name == "Windows":
             self._scroll_windows(dx, dy)
@@ -319,26 +321,32 @@ class InputController:
 
     def pinch_end(self):
         """Ends smooth optical pinch-to-zoom and restores cursor visibility."""
+        self._accum_scroll_x = 0.0
+        self._accum_scroll_y = 0.0
         if self.os_name == "Windows" and self._touch_injection_ready:
             self._pinch_end_windows()
 
     # --- Windows Implementation ---
     def _scroll_windows(self, dx: float, dy: float):
-        if dx * self._accum_scroll_x < 0:
-            self._accum_scroll_x = 0.0
-        if dy * self._accum_scroll_y < 0:
-            self._accum_scroll_y = 0.0
+        if dy != 0.0:
+            if dy * self._accum_scroll_y < 0:
+                self._accum_scroll_y = 0.0
+            self._accum_scroll_y += dy
+            step_y = int(self._accum_scroll_y)
+            if step_y != 0:
+                self._accum_scroll_y -= step_y
+        else:
+            step_y = 0
 
-        self._accum_scroll_y += dy
-        self._accum_scroll_x += dx
-
-        step_y = int(self._accum_scroll_y)
-        step_x = int(self._accum_scroll_x)
-
-        if step_y != 0:
-            self._accum_scroll_y -= step_y
-        if step_x != 0:
-            self._accum_scroll_x -= step_x
+        if dx != 0.0:
+            if dx * self._accum_scroll_x < 0:
+                self._accum_scroll_x = 0.0
+            self._accum_scroll_x += dx
+            step_x = int(self._accum_scroll_x)
+            if step_x != 0:
+                self._accum_scroll_x -= step_x
+        else:
+            step_x = 0
 
         if step_y == 0 and step_x == 0:
             return
@@ -568,6 +576,8 @@ class InputController:
             logger.warning(f"Error during pinch_update_windows: {e}")
 
     def _pinch_end_windows(self):
+        self._accum_scroll_x = 0.0
+        self._accum_scroll_y = 0.0
         if not self._pinch_active:
             return
         self._pinch_active = False

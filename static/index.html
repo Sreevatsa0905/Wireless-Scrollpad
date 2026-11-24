@@ -170,14 +170,21 @@
       display: flex;
       flex-direction: column;
       align-items: center;
+      pointer-events: auto;
+    }
+
+    #control-strip.collapsed .strip-content {
+      pointer-events: none;
     }
 
     /* Grab Handle / Collapse Toggle */
     #collapse-handle {
+      position: relative;
       width: 100%;
-      height: 24px;
-      padding: 4px 0;
+      min-height: 36px;
+      padding: 10px 0;
       touch-action: none;
+      pointer-events: auto;
       -webkit-user-select: none;
       user-select: none;
       display: flex;
@@ -185,6 +192,24 @@
       justify-content: center;
       cursor: pointer;
       background: transparent;
+      box-sizing: border-box;
+      transition: padding-bottom 0.2s ease, min-height 0.2s ease;
+    }
+
+    #collapse-handle::before {
+      content: "";
+      position: absolute;
+      top: -18px;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      pointer-events: auto;
+      background: transparent;
+    }
+
+    #control-strip.collapsed #collapse-handle {
+      padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+      min-height: calc(40px + env(safe-area-inset-bottom, 0px));
     }
 
     .handle-bar {
@@ -193,6 +218,7 @@
       border-radius: 2.5px;
       background-color: #323238;
       transition: background-color 0.2s, transform 0.2s;
+      pointer-events: none;
     }
 
     #control-strip.collapsed .handle-bar {
@@ -679,6 +705,7 @@
       // Inertia Physics State (Scroll Mode)
       let inertiaAnimId = null;
       let releaseVelocity = 0;
+      let inertiaVx = 0;
       let lastFrameTime = 0;
       const FRICTION = 0.94; // Exponential decay per frame
 
@@ -733,6 +760,9 @@
 
       // 2-Finger 2D Pan & Momentum
       let panAccumDx = 0, panAccumDy = 0;
+      let panSmoothDx = 0, panSmoothDy = 0;
+      let panAxisMode = null; // 'vertical' | 'horizontal' | 'free' | null
+      let offAxisAccumX = 0, offAxisAccumY = 0;
       let panRafScheduled = false;
       let twoFingerVx = 0, twoFingerVy = 0;
       let twoFingerVelocitySamples = [];
@@ -945,14 +975,12 @@
         rafScheduled = false;
         if (pendingDeltaX !== 0 || pendingDeltaY !== 0) {
           if (mode === 'scroll') {
-            // Scroll frame: {"t":"s","dy":...,"dx":...}
-            // Base scale calibration ~1.8 units per touch pixel
+            // Scroll frame: strictly send dy with dx: 0 to prevent horizontal leakage
             const scale = settings.sensitivity * 1.8;
             const sign = settings.natural ? 1 : -1;
             const dy = Math.round(pendingDeltaY * scale * sign);
-            const dx = Math.round(pendingDeltaX * scale * sign);
-            if (dy !== 0 || dx !== 0) {
-              sendFrame({ t: 's', dy: dy, dx: dx });
+            if (dy !== 0) {
+              sendFrame({ t: 's', dy: dy, dx: 0 });
             }
           } else {
             // Trackpad move frame: {"t":"m","dx":...,"dy":...}
@@ -1065,6 +1093,7 @@
           inertiaAnimId = null;
         }
         releaseVelocity = 0;
+        inertiaVx = 0;
         stopTwoFingerInertia();
       }
 
@@ -1072,6 +1101,7 @@
         stopInertia();
         if (Math.abs(initialVelocity) < 0.15) return;
 
+        inertiaVx = 0;
         releaseVelocity = initialVelocity;
         lastFrameTime = performance.now();
 
@@ -1180,6 +1210,11 @@
           lastSentScale = 1.0;
           panAccumDx = 0;
           panAccumDy = 0;
+          panSmoothDx = 0;
+          panSmoothDy = 0;
+          panAxisMode = null;
+          offAxisAccumX = 0;
+          offAxisAccumY = 0;
           lastPanDx = 0;
           lastPanDy = 0;
           lastNonZeroPanTime = now;
@@ -1202,6 +1237,17 @@
           }
 
           if (mode === 'scroll') {
+            stopInertia();
+            stopTwoFingerInertia();
+            inertiaVx = 0;
+            panAccumDx = 0;
+            panSmoothDx = 0;
+            twoFingerVx = 0;
+            twoFingerVelocitySamples = [];
+            panAxisMode = null;
+            offAxisAccumX = 0;
+            offAxisAccumY = 0;
+
             const t = touches[0];
             activeTouches[t.identifier] = { x: t.clientX, y: t.clientY, time: now };
             touchStartTime = now;
@@ -1322,7 +1368,7 @@
               }
 
               if (axisLock === 'vertical' || axisLock === 'none') {
-                queueDelta(rawDx, rawDy);
+                queueDelta(0, rawDy);
 
                 touchVelocitySamples.push({ dy: rawDy, dt: dt, v: rawDy / dt });
                 if (touchVelocitySamples.length > 5) {
@@ -1401,20 +1447,35 @@
             const v2x = touchB.clientX - x0_b;
             const v2y = touchB.clientY - y0_b;
             const len2 = Math.hypot(v2x, v2y);
-            const sameDirection = (len1 >= 8 && len2 >= 8) && (((v1x * v2x + v1y * v2y) / (len1 * len2)) > 0.45);
 
-            // 1. Evaluate 'pinch' FIRST:
-            // Lock to 'pinch' ONLY if fingers are NOT moving in parallel AND distChange is significant:
-            // !sameDirection && distChange >= 16 && distChange > midTravel * 1.25
-            if (!sameDirection && distChange >= 16 && distChange > midTravel * 1.25) {
+            let cosSim = 0;
+            let sameDirection = false;
+            if (len1 >= 6 && len2 >= 6) {
+              cosSim = (v1x * v2x + v1y * v2y) / (len1 * len2);
+              sameDirection = (cosSim > 0.35);
+            }
+
+            // 1. Two-finger pinch:
+            // Lock to 'pinch' if len1 >= 6 && len2 >= 6 && cosSim < 0.2 && distChange >= 16 && distChange > midTravel * 1.25
+            if (len1 >= 6 && len2 >= 6 && cosSim < 0.2 && distChange >= 16 && distChange > midTravel * 1.25) {
               twoFingerLock = 'pinch';
               pinchBaseDist = currentDist; // Zero-jump! Record pinchBaseDist = currentDist (NOT d0)
               sendFrame({ t: 'ps' });
               lastSentScale = 1.0;
               hasMovedPastThreshold = true;
             }
-            // 2. Otherwise, lock to 'pan' if (sameDirection && midTravel >= 12) OR (midTravel >= 12 && midTravel >= distChange * 0.95) OR (midTravel >= 22 && midTravel >= distChange * 0.8)
-            else if ((sameDirection && midTravel >= 12) || (midTravel >= 12 && midTravel >= distChange * 0.95) || (midTravel >= 22 && midTravel >= distChange * 0.8)) {
+            // 2. One-finger-anchored pinch:
+            // If Math.min(len1, len2) < 6, ONLY lock to 'pinch' if distChange >= 30 && distChange > midTravel * 1.5
+            else if (Math.min(len1, len2) < 6 && distChange >= 30 && distChange > midTravel * 1.5) {
+              twoFingerLock = 'pinch';
+              pinchBaseDist = currentDist;
+              sendFrame({ t: 'ps' });
+              lastSentScale = 1.0;
+              hasMovedPastThreshold = true;
+            }
+            // 3. 2D Pan:
+            // Otherwise, lock to 'pan' if (sameDirection && midTravel >= 10) OR (midTravel >= 12 && midTravel >= distChange * 0.95) OR (midTravel >= 22 && midTravel >= distChange * 0.8)
+            else if ((sameDirection && midTravel >= 10) || (midTravel >= 12 && midTravel >= distChange * 0.95) || (midTravel >= 22 && midTravel >= distChange * 0.8)) {
               twoFingerLock = 'pan';
               hasMovedPastThreshold = true;
               const initDx = midX - midX0;
@@ -1427,8 +1488,25 @@
               lastPanDx = initDx;
               lastPanDy = initDy;
               twoFingerVelocitySamples = [{ vx: initDx / initDt, vy: initDy / initDt, time: now }];
-              panAccumDx = initDx;
-              panAccumDy = initDy;
+              panSmoothDx = 0;
+              panSmoothDy = 0;
+              offAxisAccumX = 0;
+              offAxisAccumY = 0;
+
+              // Classify initial rail lock mode
+              if (Math.abs(initDy) >= Math.abs(initDx) * 1.6) {
+                panAxisMode = 'vertical';
+                panAccumDx = 0;
+                panAccumDy = initDy;
+              } else if (Math.abs(initDx) >= Math.abs(initDy) * 1.6) {
+                panAxisMode = 'horizontal';
+                panAccumDx = initDx;
+                panAccumDy = 0;
+              } else {
+                panAxisMode = 'free';
+                panAccumDx = initDx;
+                panAccumDy = initDy;
+              }
             }
           }
 
@@ -1451,28 +1529,64 @@
               stepMidDy = 0;
             }
 
+            // Low-latency EMA smoothing (alpha = 0.55) to per-frame pan midpoint deltas
+            panSmoothDx = 0.55 * stepMidDx + 0.45 * panSmoothDx;
+            panSmoothDy = 0.55 * stepMidDy + 0.45 * panSmoothDy;
+
+            let sendDx = panSmoothDx;
+            let sendDy = panSmoothDy;
+
+            // Subpixel capacitive noise deadband: zero out if |val| < 0.35
+            if (Math.abs(sendDx) < 0.35) {
+              sendDx = 0;
+            }
+            if (Math.abs(sendDy) < 0.35) {
+              sendDy = 0;
+            }
+
+            // Cross-Axis Breakaway Buffer (22px)
+            if (panAxisMode === 'vertical') {
+              sendDx = 0;
+              panAccumDx = 0;
+              panSmoothDx = 0;
+              offAxisAccumX += stepMidDx;
+              if (Math.abs(offAxisAccumX) >= 22) {
+                panAxisMode = 'free';
+                panSmoothDx = 0;
+              }
+            } else if (panAxisMode === 'horizontal') {
+              sendDy = 0;
+              panAccumDy = 0;
+              panSmoothDy = 0;
+              offAxisAccumY += stepMidDy;
+              if (Math.abs(offAxisAccumY) >= 22) {
+                panAxisMode = 'free';
+                panSmoothDy = 0;
+              }
+            }
+
             // Axis Reversal Sign Clearing:
-            // Whenever movement reverses sign on an axis (dx * lastPanDx < 0 or dy * lastPanDy < 0),
-            // immediately clear that axis's velocity history so prior momentum never fights the new direction.
-            if (lastPanDx !== 0 && stepMidDx * lastPanDx < 0) {
+            // Only clear an axis's pan velocity history on direction reversal when the opposite-direction
+            // step is deliberate (Math.abs(step) >= 1.5), not on subpixel noise.
+            if (lastPanDx !== 0 && stepMidDx * lastPanDx < 0 && Math.abs(stepMidDx) >= 1.5) {
               for (let i = 0; i < twoFingerVelocitySamples.length; i++) {
                 twoFingerVelocitySamples[i].vx = 0;
               }
             }
-            if (stepMidDx !== 0) {
+            if (Math.abs(stepMidDx) >= 0.35) {
               lastPanDx = stepMidDx;
             }
 
-            if (lastPanDy !== 0 && stepMidDy * lastPanDy < 0) {
+            if (lastPanDy !== 0 && stepMidDy * lastPanDy < 0 && Math.abs(stepMidDy) >= 1.5) {
               for (let i = 0; i < twoFingerVelocitySamples.length; i++) {
                 twoFingerVelocitySamples[i].vy = 0;
               }
             }
-            if (stepMidDy !== 0) {
+            if (Math.abs(stepMidDy) >= 0.35) {
               lastPanDy = stepMidDy;
             }
 
-            if (stepMidDx !== 0 || stepMidDy !== 0) {
+            if (sendDx !== 0 || sendDy !== 0) {
               lastNonZeroPanTime = now;
             }
 
@@ -1482,8 +1596,8 @@
               twoFingerVelocitySamples.shift();
             }
 
-            panAccumDx += stepMidDx;
-            panAccumDy += stepMidDy;
+            panAccumDx += sendDx;
+            panAccumDy += sendDy;
 
             if (!panRafScheduled) {
               panRafScheduled = true;
@@ -1541,8 +1655,16 @@
                   weightedVy += recentSamples[i].vy * weight;
                   totalWeight += weight;
                 }
-                const avgVx = weightedVx / totalWeight;
-                const avgVy = weightedVy / totalWeight;
+                let avgVx = weightedVx / totalWeight;
+                let avgVy = weightedVy / totalWeight;
+
+                // Rail-Aware 2-Finger Inertia:
+                if (panAxisMode === 'vertical') {
+                  avgVx = 0;
+                } else if (panAxisMode === 'horizontal') {
+                  avgVy = 0;
+                }
+
                 const releaseSpeed = Math.hypot(avgVx, avgVy);
                 // Skip launching momentum if release speed is tiny (< 0.65 px/ms)
                 if (releaseSpeed >= 0.65) {
@@ -1560,6 +1682,9 @@
 
           twoFingerLock = null;
           twoFingerActive = false;
+          panAxisMode = null;
+          offAxisAccumX = 0;
+          offAxisAccumY = 0;
           if (e.touches.length === 1) {
             suppressSingleFinger = true;
             activeTouches = {};
@@ -1568,6 +1693,11 @@
             suppressSingleFinger = false;
             panAccumDx = 0;
             panAccumDy = 0;
+            panSmoothDx = 0;
+            panSmoothDy = 0;
+            panAxisMode = null;
+            offAxisAccumX = 0;
+            offAxisAccumY = 0;
             lastPanDx = 0;
             lastPanDy = 0;
             lastNonZeroPanTime = 0;
@@ -1591,6 +1721,11 @@
           twoFingerActive = false;
           panAccumDx = 0;
           panAccumDy = 0;
+          panSmoothDx = 0;
+          panSmoothDy = 0;
+          panAxisMode = null;
+          offAxisAccumX = 0;
+          offAxisAccumY = 0;
           lastPanDx = 0;
           lastPanDy = 0;
           lastNonZeroPanTime = 0;
@@ -1739,6 +1874,9 @@
         stopInertia();
         twoFingerLock = null;
         twoFingerActive = false;
+        panAxisMode = null;
+        offAxisAccumX = 0;
+        offAxisAccumY = 0;
         suppressSingleFinger = false;
         pinchBaseDist = 0;
         id0 = null;
@@ -1750,6 +1888,8 @@
         holdToExitTriggered = false;
         panAccumDx = 0;
         panAccumDy = 0;
+        panSmoothDx = 0;
+        panSmoothDy = 0;
         lastPanDx = 0;
         lastPanDy = 0;
         lastNonZeroPanTime = 0;
@@ -1844,10 +1984,16 @@
 
       function updateCollapsedOffset() {
         if (stripContent) {
-          collapsedOffset = stripContent.offsetHeight || 64;
+          const rect = stripContent.getBoundingClientRect();
+          const h = (rect && rect.height > 0) ? rect.height : (stripContent.offsetHeight || 0);
+          if (h > 0) {
+            collapsedOffset = h;
+          }
           if (isCollapsed) {
+            currentSheetOffset = collapsedOffset;
             controlStrip.style.transform = `translateY(${collapsedOffset}px)`;
           } else {
+            currentSheetOffset = 0;
             controlStrip.style.transform = 'translateY(0px)';
           }
         }
@@ -1879,13 +2025,30 @@
       if (collapseHandle) {
         collapseHandle.addEventListener('touchstart', function (e) {
           e.stopPropagation();
+          e.preventDefault();
           if (e.touches.length !== 1) return;
+
+          // Lazily ensure a valid collapsedOffset if not yet measured
+          if (collapsedOffset <= 0 && stripContent) {
+            const rect = stripContent.getBoundingClientRect();
+            const h = (rect && rect.height > 0) ? rect.height : (stripContent.offsetHeight || 64);
+            if (h > 0) collapsedOffset = h;
+          }
+
           const t = e.touches[0];
           handleDragStartY = t.clientY;
           handleLastY = t.clientY;
           handleDragStartTime = performance.now();
           handleLastTime = handleDragStartTime;
-          handleDragStartOffset = isCollapsed ? collapsedOffset : 0;
+
+          // Compute startOffset reliably from the actual current numeric offset variable
+          let startOffset = isCollapsed ? collapsedOffset : 0;
+          if (typeof currentSheetOffset === 'number' && currentSheetOffset > 0 && currentSheetOffset < collapsedOffset) {
+            startOffset = currentSheetOffset;
+          }
+
+          handleDragStartOffset = startOffset;
+          currentSheetOffset = startOffset;
           handleDragVy = 0;
           isDraggingHandle = true;
           controlStrip.style.transition = 'none';
@@ -1906,10 +2069,9 @@
           handleLastTime = now;
 
           const totalDeltaY = t.clientY - handleDragStartY;
-          let newOffset = handleDragStartOffset + totalDeltaY;
-          newOffset = Math.max(0, Math.min(newOffset, collapsedOffset));
+          let newOffset = Math.max(0, Math.min(collapsedOffset, handleDragStartOffset + totalDeltaY));
           currentSheetOffset = newOffset;
-          controlStrip.style.transform = `translateY(${newOffset}px)`;
+          controlStrip.style.transform = `translateY(${currentSheetOffset}px)`;
         }, { passive: false });
 
         function finishHandleDrag(e) {

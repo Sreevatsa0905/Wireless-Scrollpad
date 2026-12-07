@@ -15,8 +15,8 @@ typedef struct __attribute__((packed)){
     uint16_t magic;
     uint32_t seq;
     uint8_t flags;
-    uint16_t dx;
-    uint16_t dy;
+    int16_t dx;
+    int16_t dy;
     uint16_t checksum;
 } ScrollPacket;
 
@@ -101,8 +101,8 @@ int main(){
         // 3. Convert multi-byte fields from network (big-endian) to host byte order
         uint16_t magic = ntohs(pkt.magic);
         uint32_t seq = ntohl(pkt.seq);
-        uint16_t dx=(uint16_t)ntohs((uint16_t)pkt.dx);
-        uint16_t dy=(uint16_t)ntohs((uint16_t)pkt.dy);
+        int16_t dx=(int16_t)ntohs((uint16_t)pkt.dx);
+        int16_t dy=(int16_t)ntohs((uint16_t)pkt.dy);
         uint16_t rx_cs=ntohs(pkt.checksum);
 
         // 4. Magic check

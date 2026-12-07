@@ -77,15 +77,89 @@ int main(){
         //sizeof(buffer) -1 so there's room for a null terminator while we're still printing text.
         
         if(n<0){
+            if(errno==EINTR){
+                //interrupted by signal, exit gracefully - ctrl+C interrupted the recvfrom() call cleanly
+                break;
+            }
             perror("recvfrom");
-            break;
+            continue;
         }
 
-        buffer[n]='\0'; //null terminate the received data
+        total_rx++;
+
+        // 1. Size check
+        if((size_t)n != sizeof(ScrollPacket)){
+            bad_size++;
+            //printf("Received packet of unexpected size %zd bytes (expected %zu bytes)\n",n,sizeof(ScrollPacket));
+            continue;
+        }
+
+        // 2. Copy raw bytes into our packed struct
+        ScrollPacket pkt;
+        memcpy(&pkt,buffer,sizeof(pkt));
+
+        // 3. Convert multi-byte fields from network (big-endian) to host byte order
+        uint16_t magic = ntohs(pkt.magic);
+        uint32_t seq = ntohl(pkt.seq);
+        uint16_t dx=(uint16_t)ntohs((uint16_t)pkt.dx);
+        uint16_t dy=(uint16_t)ntohs((uint16_t)pkt.dy);
+        uint16_t rx_cs=ntohs(pkt.checksum);
+
+        // 4. Magic check
+        if(magic!=MAGIC_NUM){
+            bad_magic++;
+            //printf("Received packet with invalid magic number: 0x%04X (expected 0x%04X)\n",magic,MAGIC_NUM);
+            continue;
+        }
+
+        // 5. Checksum check (over first 11 bytes, excluding the 2-byte checksum itself)
+        uint16_t calc_cs=compute_checksum(buffer,sizeof(ScrollPacket)-sizeof(pkt.checksum));
+        if(rx_cs!=calc_cs){
+            bad_checksum++;
+            //printf("Received packet with invalid checksum: 0x%04X (expected 0x%04X)\n",rx_cs,calc_cs);
+            continue;
+        }
+        //could have also passed &pkt.checksum instead of buffer+11, but this is more explicit and easier to understand
+        //the &pkt.checksum would have been a pointer to the checksum field in the struct, which is 11 bytes into the struct
+        //but we want to compute the checksum over the first 11 bytes, not including the checksum itself
+        //and for the function we have written earlier, the syntax is compute_checksum(const uint8_t *data, size_t len), so we can pass buffer and the length of the first 11 bytes
+        //hence the &pkt.checksum wld require a function that takes a pointer to start index and pointer to end index to extract the first 11 bytes, which is what we are doing here with buffer and sizeof(ScrollPacket)-sizeof(pkt.checksum)
+        
+        valid_pkts++;
+
+        // 6. Sequence tracking (loss vs. reorder/duplicate)
+        if(!has_first){
+            expected_seq=seq+1;
+            has_first=1;
+        }
+        else if(seq==expected_seq){
+            expected_seq=seq+1;
+        }
+        else if(seq>expected_seq){
+            lost_pkts+=(seq-expected_seq);
+            expected_seq=seq+1;
+        }
+        else if(seq<expected_seq){
+            reordered_pkts++;
+        }
+        //the has_first flag is used to indicate that we have received the first valid packet, so we can start tracking the expected sequence number. The expected_seq variable is initialized to the sequence number of the first valid packet plus one, and then updated as we receive subsequent packets. If we receive a packet with a sequence number greater than expected_seq, we count the number of lost packets and update expected_seq accordingly. If we receive a packet with a sequence number less than expected_seq, we count it as a reordered packet.
+        //it is a flag defined in the beginning of the main function, and is set to 0 initially. When we receive the first valid packet, we set has_first to 1, and start tracking the expected sequence number. This way, we can accurately count lost and reordered packets.
+        //so has_first === more like have_we_received_first_valid_packet
         char src_ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET,&src.sin_addr,src_ip,sizeof(src_ip));
-       // printf("Received message from %s:%d: %s\n",src_ip,ntohs(src.sin_port),n)
-        printf("Received message from %s:%d.\nLength: %zd bytes\n",src_ip,ntohs(src.sin_port),n);
+       
+        //printf("Received message from %s:%d.\nLength: %zd bytes\n",src_ip,ntohs(src.sin_port),n);
         printf("Data: %s\n",(char *)buffer);
+        printf("seq=%u flags=0x%02x dx=%d dy=%d\n", seq, pkt.flags, dx, dy);
     }
-    }
+    close(sock);
+    printf("\n--- UDP Receiver Stats ---\n");
+    printf("Total received : %u\n", total_rx);
+    printf("Valid packets  : %u\n", valid_pkts);
+    printf("Bad size       : %u\n", bad_size);
+    printf("Bad magic      : %u\n", bad_magic);
+    printf("Bad checksum   : %u\n", bad_checksum);
+    printf("Lost packets   : %u\n", lost_pkts);
+    printf("Out-of-order   : %u\n", reordered_pkts);
+    return 0;
+}

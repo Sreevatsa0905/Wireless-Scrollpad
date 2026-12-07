@@ -149,7 +149,7 @@ int main(){
         inet_ntop(AF_INET,&src.sin_addr,src_ip,sizeof(src_ip));
        
         //printf("Received message from %s:%d.\nLength: %zd bytes\n",src_ip,ntohs(src.sin_port),n);
-        printf("Data: %s\n",(char *)buffer);
+        //printf("Data: %s\n",(char *)buffer);
         printf("seq=%u flags=0x%02x dx=%d dy=%d\n", seq, pkt.flags, dx, dy);
     }
     close(sock);
